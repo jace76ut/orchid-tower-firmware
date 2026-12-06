@@ -1,0 +1,59 @@
+name: Build firmware
+
+# Every push that touches the firmware builds it and publishes a GitHub Release with the .bin.
+# The towers check the latest release ("Check for updates" on the Setup tab) and install it with one tap.
+on:
+  push:
+    branches: [main]
+    paths: ['OrchidTower/**', '.github/workflows/build.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Install the ESP32 core (same version as Arduino IDE)
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.12
+
+      - name: Version number
+        id: v
+        run: echo "ver=$(date -u +%Y.%m.%d).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: Compile
+        run: |
+          arduino-cli compile \
+            --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB" \
+            --build-property "compiler.cpp.extra_flags=-DFW_VERSION_NUM=${{ steps.v.outputs.ver }}" \
+            --output-dir build OrchidTower
+          ls -l build
+
+      - name: Size check
+        id: size
+        run: |
+          SIZE=$(stat -c %s build/OrchidTower.ino.bin)
+          echo "bytes=$SIZE" >> "$GITHUB_OUTPUT"
+          if [ "$SIZE" -gt 1310720 ]; then
+            echo "note=Larger than 1.25 MB: towers still on the default partition scheme need one USB upload with Partition Scheme = 16M Flash (3MB APP/9.9MB FATFS)." >> "$GITHUB_OUTPUT"
+          else
+            echo "note=Fits every tower (under 1.25 MB)." >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          printf '%s\n\nSize: %s bytes. %s\n' "${MSG:-Manual build}" "${{ steps.size.outputs.bytes }}" "${{ steps.size.outputs.note }}" > notes.md
+          gh release create "v${{ steps.v.outputs.ver }}" build/OrchidTower.ino.bin \
+            --title "Firmware ${{ steps.v.outputs.ver }}" --notes-file notes.md --latest
