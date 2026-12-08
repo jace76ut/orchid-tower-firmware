@@ -383,7 +383,7 @@ function render(c){CFG=c;
  const w=$('wprogs');w.innerHTML='';WED=c.w.map((p,i)=>{const e=waterEditor(p,i);w.appendChild(e);return e;});
  const l=$('lprogs');l.innerHTML='';LED=c.l.map((p,i)=>{const e=lightEditor(p,i);l.appendChild(e);return e;});
  ['tank','flow','kept','evap','low','fertDays','flush'].forEach(k=>$('c-'+k).value=c[k]);
- $('c-fertEn').checked=!!c.fertEn;$('c-tz').value=c.tz;$('ssid').value=c.ssid||'';
+ $('c-fertEn').checked=!!c.fertEn;$('c-tz').value=c.tz;$('ssid').value=c.ssid||'';window._ssid0=c.ssid||'';$('pass').value='';$('pass').placeholder=c.passSaved?'saved - leave blank to keep':'';
  drawPump(c);$('fwv').textContent=c.fw?'version '+c.fw:'';$('apn').textContent=c.ap||'';
  $('fwStatus').textContent=c.fwMsg||'New versions are published automatically; the tower checks once a day.';$('fwGo').style.display=c.fwAvail?'':'none';
  if(c.fwAvail)$('fwGo').textContent='Update to '+c.fwLatest;$('tname').value=c.name||'';$('staMsg').innerHTML=c.staMsg?('<b>Status:</b> '+esc(c.staMsg)):'';fillFollow();$('syncSt').textContent=c.sync?('Sync: '+c.sync):'';

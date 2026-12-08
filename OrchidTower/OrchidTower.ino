@@ -291,6 +291,7 @@ String configJson() {
   j += "],\"tank\":" + String(cfg.tankMl) + ",\"flow\":" + cfg.flowMlMin + ",\"evap\":" + cfg.evapMlDay + ",\"kept\":" + cfg.keptPct + ",\"low\":" + cfg.lowPct;
   j += ",\"fertEn\":" + String(cfg.fertEn) + ",\"fertDays\":" + cfg.fertDays + ",\"flush\":" + cfg.flushEvery + ",\"tz\":" + jstr(cfg.tz);
   j += ",\"ssid\":" + jstr(prefs.getString("ssid", "").c_str());
+  j += ",\"passSaved\":" + String(prefs.getString("pass", "").length() ? 1 : 0);
   j += ",\"name\":" + jstr(towerName.c_str()) + ",\"host\":" + jstr(hostId.c_str()) + ",\"ap\":" + jstr(apSsid.c_str()) + ",\"staMsg\":" + jstr(staMsg.c_str());
   j += ",\"pumpPct\":" + String(pumpPct) + ",\"towerH\":" + String(towerH10 / 10.0f, 1) + ",\"cal\":[";
   for (int i = 0; i < calN; i++) { if (i) j += ","; j += "[" + String(cal[i].p) + "," + String(cal[i].h10 / 10.0f, 1) + "]"; }
@@ -557,7 +558,9 @@ void setupWeb() {
     WiFi.scanDelete(); sendJ(j + "]");
   });
   server.on("/api/wifi", HTTP_POST, []() {
-    prefs.putString("ssid", server.arg("ssid")); prefs.putString("pass", server.arg("pass"));
+    String ns = server.arg("ssid"), np = server.arg("pass");
+    if (!np.length() && ns == prefs.getString("ssid", "")) np = prefs.getString("pass", "");   // blank = keep the saved password
+    prefs.putString("ssid", ns); prefs.putString("pass", np);
     if (prefs.getString("ssid", "") != server.arg("ssid")) { sendJ("{\"ok\":0}"); return; }   // flash write didn't stick
     sendJ("{\"ok\":1}"); delay(500); ESP.restart();
   });
