@@ -72,6 +72,14 @@ WebServer server(80);
 
 // ------------------------------------------------------------------ runtime state
 bool pumpOn = false; uint32_t pumpStartMs = 0, pumpDurMs = 0; String pumpWhy;
+// ---- variable pump speed (PWM on GPIO 4). Settings live in their own flash keys so older settings are kept.
+const int PUMP_FREQ = 1000, PUMP_BITS = 10;
+uint8_t pumpPct = 100;          // power used by schedules and hand watering (Care tab)
+uint8_t pumpRunPct = 100;       // power of the current run (test runs can differ)
+uint16_t towerH10 = 0;          // height from the pump to the top of the cap, tenths of an inch (0 = not set)
+struct CalPt { uint8_t p; uint16_t h10; };          // measured: at p % the water rose h10/10 inches
+CalPt cal[11]; uint8_t calN = 0;
+bool softStarting = false;
 int overrideLevel = -1; uint32_t overrideUntilMs = 0;     // manual light level, auto-resumes
 float lightNow = 0;                                       // % actually output
 int32_t lastMinuteKey = -1;
@@ -161,19 +169,36 @@ void loadAll() {
 }
 
 // ------------------------------------------------------------------ pump
-void pumpStart(uint16_t sec, const String& why) {
+void pumpDuty(uint8_t pct) {
+  uint32_t d = (uint32_t)pct * ((1 << PUMP_BITS) - 1) / 100;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWrite(PUMP_PIN, d);
+#else
+  ledcWrite(1, d);
+#endif
+}
+void pumpStartP(uint16_t sec, const String& why, uint8_t pct) {   // pct 0 = the tower's pump power setting
   if (sec == 0) return; if (sec > PUMP_MAX_S) sec = PUMP_MAX_S;
   if (pumpOn) return;
+  pumpRunPct = pct ? pct : pumpPct;
   pumpOn = true; pumpStartMs = millis(); pumpDurMs = sec * 1000UL; pumpWhy = why;
-  digitalWrite(PUMP_PIN, HIGH); addLog("Water: " + why + " (" + String(sec) + " s)");
+  softStarting = pumpRunPct < 100; pumpDuty(100);        // soft start: 1 s at full power to get the water moving, then settle
+  addLog("Water: " + why + " (" + String(sec) + " s at " + String(pumpRunPct) + "%)");
 }
 void pumpStop(bool early) {
   if (!pumpOn) return;
   float ran = (millis() - pumpStartMs) / 1000.0f;
-  digitalWrite(PUMP_PIN, LOW); pumpOn = false;
-  tank.ml -= cfg.flowMlMin * ran / 60.0f * cfg.keptPct / 100.0f; if (tank.ml < 0) tank.ml = 0;
+  pumpDuty(0); pumpOn = false; softStarting = false;
+  tank.ml -= cfg.flowMlMin * pumpRunPct / 100.0f * ran / 60.0f * cfg.keptPct / 100.0f; if (tank.ml < 0) tank.ml = 0;
   saveTank(); if (early) addLog("Water stopped after " + String((int)ran) + " s");
 }
+void loadPumpCfg() {
+  pumpPct = constrain(prefs.getUChar("pumpPct", 100), 10, 100);
+  towerH10 = prefs.getUShort("towerH10", 0);
+  calN = 0; if (prefs.getBytesLength("cal") == sizeof(cal)) { prefs.getBytes("cal", cal, sizeof(cal)); calN = prefs.getUChar("calN", 0); if (calN > 11) calN = 0; }
+}
+void saveCal() { prefs.putBytes("cal", cal, sizeof(cal)); prefs.putUChar("calN", calN); }
+void pumpStart(uint16_t sec, const String& why) { pumpStartP(sec, why, 0); }
 float tankPct() { return cfg.tankMl ? 100.0f * tank.ml / cfg.tankMl : 0; }
 
 // ------------------------------------------------------------------ lights
@@ -243,7 +268,7 @@ float dailyUseMl() {
   for (auto& p : cfg.w) {
     if (!p.en) continue; int n = 0; for (int k = 0; k < 4; k++) if (p.starts[k] != NO_START) n++;
     float perDay = p.mode == 0 ? __builtin_popcount(p.days) / 7.0f : 1.0f / (p.interval ? p.interval : 1);
-    use += n * perDay * p.dur / 60.0f * cfg.flowMlMin * cfg.keptPct / 100.0f;
+    use += n * perDay * p.dur / 60.0f * cfg.flowMlMin * pumpPct / 100.0f * cfg.keptPct / 100.0f;
   }
   return use;
 }
@@ -267,6 +292,9 @@ String configJson() {
   j += ",\"fertEn\":" + String(cfg.fertEn) + ",\"fertDays\":" + cfg.fertDays + ",\"flush\":" + cfg.flushEvery + ",\"tz\":" + jstr(cfg.tz);
   j += ",\"ssid\":" + jstr(prefs.getString("ssid", "").c_str());
   j += ",\"name\":" + jstr(towerName.c_str()) + ",\"host\":" + jstr(hostId.c_str()) + ",\"ap\":" + jstr(apSsid.c_str()) + ",\"staMsg\":" + jstr(staMsg.c_str());
+  j += ",\"pumpPct\":" + String(pumpPct) + ",\"towerH\":" + String(towerH10 / 10.0f, 1) + ",\"cal\":[";
+  for (int i = 0; i < calN; i++) { if (i) j += ","; j += "[" + String(cal[i].p) + "," + String(cal[i].h10 / 10.0f, 1) + "]"; }
+  j += "]";
   j += ",\"fw\":" + jstr(FW_VERSION) + ",\"fwLatest\":" + jstr(fwLatest.c_str()) + ",\"fwMsg\":" + jstr(fwMsg.c_str());
   j += ",\"fwAvail\":" + String(fwLatest.length() && fwLatest != FW_VERSION ? 1 : 0) + ",\"fwBusy\":" + String(fwBusy || fwPendingUrl.length() ? 1 : 0);
   j += ",\"followW\":" + jstr(followW.c_str()) + ",\"followL\":" + jstr(followL.c_str()) + ",\"sync\":" + jstr(syncStatus.c_str()) + "}";
@@ -278,7 +306,7 @@ String stateJson() {
   if (tv) { tm t = localNow(); char b[40]; strftime(b, 40, "%a %b %d  %H:%M", &t); j += ",\"clock\":\"" + String(b) + "\""; }
   uint32_t ranMs = (uint32_t)(millis() - pumpStartMs);
   uint32_t left = pumpOn ? (pumpDurMs - (ranMs < pumpDurMs ? ranMs : pumpDurMs)) / 1000 + 1 : 0;
-  j += ",\"pin4\":" + String(digitalRead(PUMP_PIN)) + ",\"pump\":" + String(pumpOn ? 1 : 0) + ",\"left\":" + left + ",\"why\":" + jstr(pumpWhy.c_str());
+  j += ",\"pumpPctNow\":" + String(pumpOn ? (softStarting ? 100 : pumpRunPct) : 0) + ",\"pump\":" + String(pumpOn ? 1 : 0) + ",\"left\":" + left + ",\"why\":" + jstr(pumpWhy.c_str());
   j += ",\"light\":" + String(lightNow, 1) + ",\"sched\":" + String(scheduledLight(), 1) + ",\"ovr\":" + overrideLevel;
   float use = dailyUseMl();
   j += ",\"ml\":" + String((int)tank.ml) + ",\"pct\":" + String(tankPct(), 1) + ",\"daysLeft\":" + String(use > 0 ? tank.ml / use : 999, 1) + ",\"use\":" + String((int)use);
@@ -431,7 +459,7 @@ bool fwCheck() {
 }
 void fwRunUpdate() {                       // called from loop(): downloads, installs, restarts
   String u = fwPendingUrl; fwPendingUrl = ""; fwBusy = true;
-  pumpStop(true); digitalWrite(PUMP_PIN, LOW); outputLight(0); setRGB(30, 0, 30);
+  pumpStop(true); pumpDuty(0); outputLight(0); setRGB(30, 0, 30);
   addLog("Updating to " + fwLatest);
   WiFiClientSecure cl; cl.setInsecure();
   httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS); httpUpdate.rebootOnUpdate(true);
@@ -476,7 +504,7 @@ void setupWeb() {
   }, []() {
     HTTPUpload& up = server.upload();
     if (up.status == UPLOAD_FILE_START) {
-      pumpStop(true); digitalWrite(PUMP_PIN, LOW); outputLight(0); setRGB(30, 0, 30);
+      pumpStop(true); pumpDuty(0); outputLight(0); setRGB(30, 0, 30);
       addLog("Firmware update started"); Update.begin(UPDATE_SIZE_UNKNOWN);
     } else if (up.status == UPLOAD_FILE_WRITE) {
       Update.write(up.buf, up.currentSize);
@@ -496,12 +524,32 @@ void setupWeb() {
   });
   server.on("/api/test", []() {                       // troubleshooting: plain on/off, no schedules, no fades
     String dev = server.arg("dev"); bool on = server.arg("on") == "1";
-    if (dev == "pump") { if (on) { if (!pumpOn) pumpStart(60, "Test"); } else pumpStop(true); }
+    if (dev == "pump") {
+      uint8_t p = server.hasArg("p") ? constrain(server.arg("p").toInt(), 10, 100) : 100;
+      if (on) { if (!pumpOn) pumpStartP(60, "Test", p); else { pumpRunPct = p; if (!softStarting) pumpDuty(p); } }
+      else pumpStop(true);
+    }
     if (dev == "light") {
       overrideLevel = on ? 100 : 0; overrideUntilMs = millis() + 10UL * 60 * 1000;     // holds 10 min, then back to schedule
       outputLight(overrideLevel); addLog(String("Test: lights ") + (on ? "ON" : "OFF"));
     }
     sendState();
+  });
+  server.on("/api/pumpcfg", HTTP_POST, []() {          // pump power for schedules + tower height
+    if (server.hasArg("pumpPct")) { pumpPct = constrain(server.arg("pumpPct").toInt(), 10, 100); prefs.putUChar("pumpPct", pumpPct); }
+    if (server.hasArg("towerH")) { towerH10 = constrain((int)(server.arg("towerH").toFloat() * 10 + 0.5f), 0, 1200); prefs.putUShort("towerH10", towerH10); }
+    addLog("Pump power " + String(pumpPct) + "%"); sendJ(configJson());
+  });
+  server.on("/api/calib", HTTP_POST, []() {             // record "at p %, water rose h inches"; replaces an earlier point at the same p
+    if (server.arg("clear") == "1") calN = 0;
+    else {
+      uint8_t p = constrain(server.arg("p").toInt(), 0, 100); uint16_t h = constrain((int)(server.arg("h").toFloat() * 10 + 0.5f), 0, 1200);
+      int k = -1; for (int i = 0; i < calN; i++) if (cal[i].p == p) k = i;
+      if (k < 0 && calN < 11) k = calN++;
+      if (k >= 0) cal[k] = { p, h };
+      for (int i = 0; i < calN; i++) for (int m = i + 1; m < calN; m++) if (cal[m].p < cal[i].p) { CalPt t = cal[i]; cal[i] = cal[m]; cal[m] = t; }
+    }
+    saveCal(); sendJ(configJson());
   });
   server.on("/api/scan", []() {                       // networks the tower can see (2.4 GHz only - that's all it can use)
     int n = WiFi.scanNetworks(); String j = "[";
@@ -535,16 +583,18 @@ void setup() {
   pinMode(PUMP_PIN, OUTPUT); digitalWrite(PUMP_PIN, LOW);          // outputs OFF first
   pinMode(LIGHT_PIN, OUTPUT); digitalWrite(LIGHT_PIN, LOW);
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttach(PUMP_PIN, PUMP_FREQ, PUMP_BITS); ledcWrite(PUMP_PIN, 0);
   ledcAttach(LIGHT_PIN, LIGHT_FREQ, LIGHT_BITS);
 #else
   ledcSetup(0, LIGHT_FREQ, LIGHT_BITS); ledcAttachPin(LIGHT_PIN, 0);
+  ledcSetup(1, PUMP_FREQ, PUMP_BITS); ledcAttachPin(PUMP_PIN, 1); ledcWrite(1, 0);
 #endif
   outputLight(0);
   Serial.begin(115200); delay(200);
   setRGB(20, 0, 20);                                                // orchid purple while starting
 
   prefs.begin("orchid", false);
-  loadAll();
+  loadAll(); loadPumpCfg();
   setenv("TZ", cfg.tz, 1); tzset();
 
   WiFi.mode(WIFI_AP_STA);
@@ -571,7 +621,7 @@ void setup() {
   }
   setupWeb();
   ArduinoOTA.setHostname(hostId.c_str()); ArduinoOTA.setPassword(apPass.c_str());          // Arduino IDE network upload
-  ArduinoOTA.onStart([]() { digitalWrite(PUMP_PIN, LOW); pumpOn = false; outputLight(0); setRGB(30, 0, 30); });
+  ArduinoOTA.onStart([]() { pumpDuty(0); pumpOn = false; outputLight(0); setRGB(30, 0, 30); });
   ArduinoOTA.begin();
   addLog(staOK ? "Online: " + WiFi.localIP().toString() : String("Started (own network only)"));
   lastEvapMs = lastSaveMs = millis();
@@ -584,6 +634,7 @@ void loop() {
   if (staOK && (fwLastCheckMs == 0 ? millis() > 60000UL : millis() - fwLastCheckMs >= 24UL * 3600 * 1000)) fwCheck();   // daily check
   uint32_t ms = millis();
 
+  if (pumpOn && softStarting && ms - pumpStartMs >= 1000) { softStarting = false; pumpDuty(pumpRunPct); }
   if (pumpOn && ms - pumpStartMs >= pumpDurMs) pumpStop(false);
   if (timeValid()) everyMinute();
 
