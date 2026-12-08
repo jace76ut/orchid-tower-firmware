@@ -193,7 +193,7 @@ void pumpStop(bool early) {
   saveTank(); if (early) addLog("Water stopped after " + String((int)ran) + " s");
 }
 void loadPumpCfg() {
-  pumpPct = constrain(prefs.getUChar("pumpPct", 100), 10, 100);
+  pumpPct = 100;   // speed control removed: this brushless pump ignores PWM, so always run full power
   towerH10 = prefs.getUShort("towerH10", 0);
   calN = 0; if (prefs.getBytesLength("cal") == sizeof(cal)) { prefs.getBytes("cal", cal, sizeof(cal)); calN = prefs.getUChar("calN", 0); if (calN > 11) calN = 0; }
 }

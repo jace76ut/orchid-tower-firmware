@@ -157,15 +157,6 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
    <div><label>Warn below (%)</label><input type="number" id="c-low"></div></div>
   <div class="row" style="margin-top:10px"><input type="number" id="setMl" placeholder="mL in tank now"><button onclick="setLevel()">Set level</button></div>
   <div class="hint">Below the warning level, scheduled showers pause so the pump never runs dry.</div></div>
- <div class="card"><h2>Pump power</h2>
-  <div class="hint">Used for every scheduled shower and the Mist / Shower / Soak buttons. 100% = full 12 V. Lower it on shorter towers for a gentler flow.</div>
-  <label>Power <span class="big2" id="ppv">100%</span></label>
-  <div class="tick"><input type="range" id="ppp" min="0" max="100" step="5" value="100" oninput="if(+this.value<10)this.value=10;$('ppv').textContent=this.value+'%'">
-   <div class="marks"></div><div class="marks maj"></div><div class="nums"><span style="left:0%">0</span><span style="left:20%">20</span><span style="left:40%">40</span><span style="left:60%">60</span><span style="left:80%">80</span><span style="left:100%">100</span></div></div>
-  <label>Tower height: reservoir water surface to the top of the cap (inches)</label>
-  <input type="number" id="towerH" step="0.5" min="0" style="width:110px" oninput="drawPump(Object.assign({},CFG,{towerH:this.value}))">
-  <div class="banner" id="recBox" style="margin-top:10px"></div>
-  <div class="row" style="margin-top:10px"><button class="primary" onclick="savePump()">Save pump power</button><button class="ghost" id="useRec" onclick="useRec()">Use recommended</button></div></div>
  <div class="card"><h2>Feeding rhythm</h2>
   <div class="row"><label class="switch"><input type="checkbox" id="c-fertEn"><i></i></label><span>Fertilizer reminders</span></div>
   <div class="row"><div><label>Feed every (days)</label><input type="number" id="c-fertDays"></div>
@@ -179,15 +170,6 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
  <div class="card"><h2>Test the wiring</h2>
   <div class="hint">Plain on / off, no schedules or fades. The pump test stops by itself after 60 s; the light test holds 10 min, then the schedule takes over again.</div>
   <div class="row" style="margin-top:10px"><b style="width:64px">Pump</b><button class="primary" id="tpOn" onclick="test('pump',1)">ON</button><button id="tpOff" onclick="test('pump',0)">OFF</button><span class="pill" id="tPump">&ndash;</span></div>
-  <label>Test power <span class="big2" id="tpv">100%</span></label>
-  <div class="tick"><input type="range" id="tpp" min="0" max="100" step="5" value="100" oninput="if(+this.value<10)this.value=10;$('tpv').textContent=this.value+'%'" onchange="testPower()">
-   <div class="marks"></div><div class="marks maj"></div><div class="nums"><span style="left:0%">0</span><span style="left:20%">20</span><span style="left:40%">40</span><span style="left:60%">60</span><span style="left:80%">80</span><span style="left:100%">100</span></div></div>
-  <div class="hint">Changing the slider while the test runs changes the speed right away. Each run starts with 1 s at full power, then settles.</div>
-  <hr><b>Measure how high it lifts</b>
-  <div class="hint">Take the hose off the cap and hold it straight up beside a tape measure. Run the pump at a power, then measure from the water surface in the reservoir to the highest point the water climbs. Do it at 30, 40, 50 &hellip; 100%.</div>
-  <div class="row" style="margin-top:8px"><span class="muted">At <b id="calp">100%</b> the water rose</span><input type="number" id="calh" step="0.5" min="0" placeholder="inches" style="width:90px"><span class="muted">in</span><button onclick="saveCal()">Save</button></div>
-  <table class="cal" id="calTbl"></table>
-  <div class="row" style="margin-top:6px"><button class="ghost" onclick="clearCal()">Clear measurements</button></div>
   <div class="row" style="margin-top:10px"><b style="width:64px">Lights</b><button class="primary" id="tlOn" onclick="test('light',1)">ON</button><button id="tlOff" onclick="test('light',0)">OFF</button><span class="pill" id="tLight">&ndash;</span></div>
   <div class="hint" style="margin-top:10px"><b>Reading the result:</b> the pill shows what the board is sending. Then look at that switch's small red LED.<br>
   &bull; Board ON, switch LED <b>off</b> &rarr; the signal isn't arriving: check that jumper (GPIO 4 pump / GPIO 5 lights) and its GND jumper.<br>
@@ -259,26 +241,9 @@ function water(s){api('/api/pump?s='+s);toast('Rain for '+s+' s');}
 function refill(){api('/api/refill');toast('Reservoir full');}
 function setLevel(){const v=$('setMl').value;if(v!=='')api('/api/refill?ml='+v).then(()=>toast('Level set'));}
 function fed(){api('/api/fed');toast('Noted in the journal');}
-function test(d,on){const q=d==='pump'?'&p='+Math.max(10,+$('tpp').value):'';api('/api/test?dev='+d+'&on='+on+q);
- toast((d==='pump'?'Pump ':'Lights ')+(on?'ON':'OFF')+(d==='pump'&&on?' at '+Math.max(10,+$('tpp').value)+'%':''));}
-function testPower(){$('calp').textContent=Math.max(10,+$('tpp').value)+'%';if(ST&&ST.pump&&ST.why==='Test')api('/api/test?dev=pump&on=1&p='+Math.max(10,+$('tpp').value));}
+function test(d,on){api('/api/test?dev='+d+'&on='+on);
+ toast((d==='pump'?'Pump ':'Lights ')+(on?'ON':'OFF'));}
 async function postJ(u,o){const r=await fetch(BASE+u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o)});return r.json();}
-async function saveCal(){const h=$('calh').value;if(h==='')return toast('Type how many inches it rose');
- try{render(await postJ('/api/calib',{p:Math.max(10,+$('tpp').value),h}));mark(true);$('calh').value='';toast('Saved');}catch(e){mark(false);}}
-async function clearCal(){try{render(await postJ('/api/calib',{clear:1}));mark(true);}catch(e){mark(false);}}
-async function savePump(){try{render(await postJ('/api/pumpcfg',{pumpPct:$('ppp').value,towerH:$('towerH').value||0}));mark(true);toast('Pump power saved');}catch(e){mark(false);}}
-function recommend(c){const H=+($('towerH').value||c.towerH||0),pts=(c.cal||[]).slice().sort((a,b)=>a[0]-b[0]);
- if(!pts.length)return {txt:'Measure the lift at a few powers on the Setup tab (Test the wiring) and the recommended power appears here.'};
- if(!H)return {txt:'Enter the tower height above to get a recommendation.'};
- const need=H*1.15;                                  // 15% extra so water still flows briskly out of the cap
- for(let i=0;i<pts.length;i++){if(pts[i][1]>=need){let p=pts[i][0];
-   if(i>0&&pts[i-1][1]<need){const [p0,h0]=pts[i-1],[p1,h1]=pts[i];p=p0+(need-h0)*(p1-p0)/(h1-h0);}
-   p=Math.min(100,Math.ceil(p/5)*5);return {p,txt:'Recommended for '+H+' in: <b>'+p+'%</b> (lifts about '+need.toFixed(1)+' in, 15% above the cap).'};}}
- const top=pts[pts.length-1];return {p:100,txt:'None of the measured powers lifts '+need.toFixed(1)+' in (best: '+top[1]+' in at '+top[0]+'%). Use 100%.'};}
-function useRec(){const r=recommend(CFG);if(r.p){$('ppp').value=r.p;$('ppv').textContent=r.p+'%';savePump();}else toast('No recommendation yet');}
-function drawPump(c){$('ppp').value=c.pumpPct||100;$('ppv').textContent=(c.pumpPct||100)+'%';if(document.activeElement!==$('towerH'))$('towerH').value=c.towerH||'';
- const pts=(c.cal||[]);$('calTbl').innerHTML=pts.length?'<tr><th>Power</th><th>Water rose</th></tr>'+pts.map(q=>'<tr><td>'+q[0]+'%</td><td>'+q[1]+' in</td></tr>').join(''):'';
- const r=recommend(c);$('recBox').innerHTML=r.txt;$('useRec').style.display=r.p?'':'none';}
 async function fwCheck(){try{const c=await (await fetch(BASE+'/api/fwcheck')).json();render(c);mark(true);}catch(e){mark(false);toast('Tower not reachable');}}
 async function fwUpdate(){try{const j=await (await fetch(BASE+'/api/fwupdate',{method:'POST'})).json();
  if(j.ok){mark(true);toast('Updating - back in about a minute');$('fwStatus').textContent='Downloading and installing... the page reconnects by itself.';}else{mark(false);toast('No update found');}}catch(e){mark(false);}}
@@ -329,7 +294,7 @@ function show(s){ST=s;
  else if(s.fwAvail)b+='<div class="banner">Firmware '+esc(s.fwLatest)+' is available. <button onclick="fwUpdate()">Update now</button></div>';
  if(!s.tv)b+='<div class="banner">The tower doesn\'t know the time yet. <button onclick="syncTime()">Use this phone\'s clock</button></div>';
  $('banners').innerHTML=b;
- $('tPump').textContent='board sending: '+(s.pump?'ON '+s.pumpPctNow+'% ('+s.left+' s left)':'OFF');$('tPump').className='pill'+(s.pump?' ok':'');
+ $('tPump').textContent='board sending: '+(s.pump?'ON ('+s.left+' s left)':'OFF');$('tPump').className='pill'+(s.pump?' ok':'');
  $('tLight').textContent='board sending: '+(s.light>0.5?'ON '+Math.round(s.light)+'%':'OFF');$('tLight').className='pill'+(s.light>0.5?' ok':'');
  $('tpOn').classList.toggle('lit',!!s.pump);$('tpOff').classList.toggle('lit',!s.pump);
  $('tlOn').classList.toggle('lit',s.light>0.5);$('tlOff').classList.toggle('lit',s.light<=0.5);
@@ -384,7 +349,7 @@ function render(c){CFG=c;
  const l=$('lprogs');l.innerHTML='';LED=c.l.map((p,i)=>{const e=lightEditor(p,i);l.appendChild(e);return e;});
  ['tank','flow','kept','evap','low','fertDays','flush'].forEach(k=>$('c-'+k).value=c[k]);
  $('c-fertEn').checked=!!c.fertEn;$('c-tz').value=c.tz;$('ssid').value=c.ssid||'';window._ssid0=c.ssid||'';$('pass').value='';$('pass').placeholder=c.passSaved?'saved - leave blank to keep':'';
- drawPump(c);$('fwv').textContent=c.fw?'version '+c.fw:'';$('apn').textContent=c.ap||'';
+ $('fwv').textContent=c.fw?'version '+c.fw:'';$('apn').textContent=c.ap||'';
  $('fwStatus').textContent=c.fwMsg||'New versions are published automatically; the tower checks once a day.';$('fwGo').style.display=c.fwAvail?'':'none';
  if(c.fwAvail)$('fwGo').textContent='Update to '+c.fwLatest;$('tname').value=c.name||'';$('staMsg').innerHTML=c.staMsg?('<b>Status:</b> '+esc(c.staMsg)):'';fillFollow();$('syncSt').textContent=c.sync?('Sync: '+c.sync):'';
  $('addr').innerHTML='On home Wi-Fi: <b>http://'+esc(c.host)+'.local</b> &middot; own network: <b>'+esc(c.ap)+'</b> &rarr; 192.168.4.1';
