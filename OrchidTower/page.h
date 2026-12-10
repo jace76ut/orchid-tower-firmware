@@ -140,10 +140,11 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
 
 <!-- ============ LIGHT ============ -->
 <section class="tab" id="t-light">
- <div class="card"><h2>Light programs</h2>
-  <div class="hint">Set the canopy's day. "Dawn &amp; dusk" fades the strip up and down over the minutes you choose; "Instant" simply switches. If two programs overlap, the brighter one wins.</div>
+ <div class="card"><h2>Light schedule</h2>
+  <div class="hint">One schedule runs every light ring. While you set it up, the brightness slider shows on the lights straight away, whatever the time. The on / off times only take effect when you save.</div>
   <div id="lfollow"></div><div id="lprogs"></div>
-  <div class="row" style="margin-top:14px" id="lsave"><button class="primary" onclick="saveAll()">Save light programs</button></div></div>
+  <div class="muted" id="lprev" style="margin-top:8px"></div>
+  <div class="row" style="margin-top:14px" id="lsave"><button class="primary" onclick="saveAll()">Save light schedule</button><button class="ghost" id="lcancel" style="display:none" onclick="api('/api/resume')">Stop preview</button></div></div>
 </section>
 
 <!-- ============ CARE ============ -->
@@ -171,6 +172,8 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
   <div class="hint">Plain on / off, no schedules or fades. The pump test stops by itself after 60 s; the light test holds 10 min, then the schedule takes over again.</div>
   <div class="row" style="margin-top:10px"><b style="width:64px">Pump</b><button class="primary" id="tpOn" onclick="test('pump',1)">ON</button><button id="tpOff" onclick="test('pump',0)">OFF</button><span class="pill" id="tPump">&ndash;</span></div>
   <div class="row" style="margin-top:10px"><b style="width:64px">Lights</b><button class="primary" id="tlOn" onclick="test('light',1)">ON</button><button id="tlOff" onclick="test('light',0)">OFF</button><span class="pill" id="tLight">&ndash;</span></div>
+  <label>Light dimmer <span id="tdimV"></span></label><input type="range" min="0" max="100" value="100" id="tdim" oninput="dimTest(this.value)">
+  <div class="hint">Slide it and watch the strip: it should get clearly dimmer below about 50%. If the board shows the duty changing but the strip stays the same brightness, the light switch can't dim - tell Claude which switch board it is.</div>
   <div class="hint" style="margin-top:10px"><b>Reading the result:</b> the pill shows what the board is sending. Then look at that switch's small red LED.<br>
   &bull; Board ON, switch LED <b>off</b> &rarr; the signal isn't arriving: check that jumper (GPIO 4 pump / GPIO 5 lights) and its GND jumper.<br>
   &bull; Board ON, switch LED <b>on</b>, device dead &rarr; the signal works; check the device side: its red on <b>+</b> with the Wago red, its black on <b>LOAD</b>, and (lights) the strip clip.<br>
@@ -241,6 +244,9 @@ function water(s){api('/api/pump?s='+s);toast('Rain for '+s+' s');}
 function refill(){api('/api/refill');toast('Reservoir full');}
 function setLevel(){const v=$('setMl').value;if(v!=='')api('/api/refill?ml='+v).then(()=>toast('Level set'));}
 function fed(){api('/api/fed');toast('Noted in the journal');}
+let DIMT=0,PRVT=0;
+function dimTest(v){$('tdimV').textContent=v+'%';clearTimeout(DIMT);DIMT=setTimeout(()=>api('/api/test?dev=light&v='+v),120);}
+function previewLight(v){clearTimeout(PRVT);PRVT=setTimeout(()=>api('/api/light?p=1&v='+v),120);}
 function test(d,on){api('/api/test?dev='+d+'&on='+on);
  toast((d==='pump'?'Pump ':'Lights ')+(on?'ON':'OFF'));}
 async function postJ(u,o){const r=await fetch(BASE+u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o)});return r.json();}
@@ -278,7 +284,8 @@ function show(s){ST=s;
  const lv=s.light;$('lightPct').textContent=Math.round(lv)+'%';
  $('bulb').style.background='radial-gradient(circle at 40% 35%,rgba(255,244,214,'+(0.15+lv/110)+'),rgba(217,184,106,'+(lv/160)+') 60%,transparent 75%)';
  $('bulb').style.boxShadow='0 0 '+(lv*0.6)+'px rgba(243,223,168,'+(lv/140)+')';
- $('lightMode').textContent=s.ovr>=0?'Held by hand at '+s.ovr+'%':'Following the schedule';
+ $('lightMode').textContent=s.ovr>=0?(s.prev?'Previewing the schedule at '+s.ovr+'%':'Held by hand at '+s.ovr+'%'):'Following the schedule';
+ $('lprev').textContent=s.prev?'Previewing '+s.ovr+'% now. Save to let the on / off times take over.':'';$('lcancel').style.display=s.prev?'':'none';
  if(document.activeElement!==$('ovr'))$('ovr').value=s.ovr>=0?s.ovr:Math.round(s.sched);
  // feeding
  let ft='';const due=CFG&&CFG.fertEn&&s.fertIn<=0;
@@ -295,7 +302,7 @@ function show(s){ST=s;
  if(!s.tv)b+='<div class="banner">The tower doesn\'t know the time yet. <button onclick="syncTime()">Use this phone\'s clock</button></div>';
  $('banners').innerHTML=b;
  $('tPump').textContent='board sending: '+(s.pump?'ON ('+s.left+' s left)':'OFF');$('tPump').className='pill'+(s.pump?' ok':'');
- $('tLight').textContent='board sending: '+(s.light>0.5?'ON '+Math.round(s.light)+'%':'OFF');$('tLight').className='pill'+(s.light>0.5?' ok':'');
+ $('tLight').textContent='board sending: '+(s.light>0.5?'ON '+Math.round(s.light)+'% (duty '+Math.round(s.duty)+'%)':'OFF');$('tLight').className='pill'+(s.light>0.5?' ok':'');
  $('tpOn').classList.toggle('lit',!!s.pump);$('tpOff').classList.toggle('lit',!s.pump);
  $('tlOn').classList.toggle('lit',s.light>0.5);$('tlOff').classList.toggle('lit',s.light<=0.5);
  $('wifiSub').innerHTML=s.sta?'<span class="pill ok">'+s.ip+'</span>':'<span class="pill">own network only</span>';
@@ -326,7 +333,7 @@ function waterEditor(p,i){
  return d;}
 function lightEditor(p,i){
  const d=el('<div class="prog"><div class="row"><label class="switch"><input type="checkbox" '+(p.en?'checked':'')+'><i></i></label>'+
-  '<input class="nm" value="'+esc(p.name)+'" style="flex:1;font-family:Georgia,serif;font-size:17px;color:var(--gold2)"></div>'+
+  '<span style="flex:1;font-family:Georgia,serif;font-size:17px;color:var(--gold2)">Schedule on</span><input class="nm" type="hidden" value="'+esc(p.name)+'"></div>'+
   '<label>Days</label><div class="dwrap"></div>'+
   '<div class="row"><div><label>Lights on</label><input type="time" class="on" value="'+p.on+'"></div><div><label>Lights off</label><input type="time" class="off" value="'+p.off+'"></div></div>'+
   '<label>Brightness <span class="lv">'+p.lvl+'%</span></label><input type="range" class="lvl" min="5" max="100" value="'+p.lvl+'">'+
@@ -334,7 +341,7 @@ function lightEditor(p,i){
   '<div class="rwrap row" style="margin-top:8px"><span class="muted">fade over</span><select class="ramp"></select><span class="muted">minutes</span></div></div>');
  const chips=dayChips(p.days,()=>{});d.querySelector('.dwrap').appendChild(chips);
  const rs=d.querySelector('.ramp');[5,10,15,20,30,45,60,90,120].forEach(v=>rs.add(new Option(v,v)));rs.value=p.ramp||30;
- d.querySelector('.lvl').oninput=e=>d.querySelector('.lv').textContent=e.target.value+'%';
+ d.querySelector('.lvl').oninput=e=>{d.querySelector('.lv').textContent=e.target.value+'%';previewLight(e.target.value);};
  let fade=p.ramp>0;const segs=d.querySelectorAll('.seg button');
  const setF=f=>{fade=f;segs.forEach(b=>b.classList.toggle('on',!!+b.dataset.r===f));d.querySelector('.rwrap').style.display=f?'':'none';};
  segs.forEach(b=>b.onclick=()=>setF(!!+b.dataset.r));setF(fade);
@@ -346,7 +353,7 @@ function lightEditor(p,i){
 let WED=[],LED=[];
 function render(c){CFG=c;
  const w=$('wprogs');w.innerHTML='';WED=c.w.map((p,i)=>{const e=waterEditor(p,i);w.appendChild(e);return e;});
- const l=$('lprogs');l.innerHTML='';LED=c.l.map((p,i)=>{const e=lightEditor(p,i);l.appendChild(e);return e;});
+ const l=$('lprogs');l.innerHTML='';LED=c.l.slice(0,1).map((p,i)=>{const e=lightEditor(p,i);l.appendChild(e);return e;});
  ['tank','flow','kept','evap','low','fertDays','flush'].forEach(k=>$('c-'+k).value=c[k]);
  $('c-fertEn').checked=!!c.fertEn;$('c-tz').value=c.tz;$('ssid').value=c.ssid||'';window._ssid0=c.ssid||'';$('pass').value='';$('pass').placeholder=c.passSaved?'saved - leave blank to keep':'';
  $('fwv').textContent=c.fw?'version '+c.fw:'';$('apn').textContent=c.ap||'';

@@ -5,7 +5,7 @@
   * Always keeps its own network too:  OrchidTower-XXXX / orchid1234  -> http://192.168.4.1
   * Watering programs (like a sprinkler controller): days of the week OR every N days,
     up to 4 start times, run length in seconds.
-  * Light programs: on/off times, days, brightness, instant or dawn/dusk fade.
+  * Light schedule: one master schedule for all light rings - on/off times, days, brightness, instant or dawn/dusk fade.
   * Water-remaining estimate: pump run time x flow x "kept" % + daily evaporation.
   * Fertilizer reminders with a periodic flush / fresh-water reminder.
   * One-tap updates: every push to github.com/jace76ut/orchid-tower-firmware is built by GitHub and published
@@ -81,7 +81,9 @@ struct CalPt { uint8_t p; uint16_t h10; };          // measured: at p % the wate
 CalPt cal[11]; uint8_t calN = 0;
 bool softStarting = false;
 int overrideLevel = -1; uint32_t overrideUntilMs = 0;     // manual light level, auto-resumes
+bool lightPreview = false;                                // level shown while editing the schedule
 float lightNow = 0;                                       // % actually output
+float lightDutyPct = 0;                                   // PWM duty sent to the light switch (after the brightness curve)
 int32_t lastMinuteKey = -1;
 uint32_t lastEvapMs = 0, lastSaveMs = 0, lastLedMs = 0;
 bool staOK = false;
@@ -221,13 +223,14 @@ float scheduledLight() {
   time_t n = time(nullptr); tm t; localtime_r(&n, &t);
   tm y = dayStart(-1);
   float m = t.tm_hour * 60 + t.tm_min + t.tm_sec / 60.0f, lv = 0;
-  for (auto& p : cfg.l) if (p.en) lv = max(lv, progFactor(p, m, t, y));
+  if (cfg.l[0].en) lv = progFactor(cfg.l[0], m, t, y);    // one master schedule drives every light ring
   return lv;
 }
 void outputLight(float pct) {
   lightNow = pct;
   float g = powf(constrain(pct, 0, 100) / 100.0f, 2.2f);          // perceptual curve: fades look even
   uint32_t duty = (uint32_t)(g * ((1 << LIGHT_BITS) - 1) + 0.5f);
+  lightDutyPct = 100.0f * duty / ((1 << LIGHT_BITS) - 1);
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
   ledcWrite(LIGHT_PIN, duty);
 #else
@@ -308,7 +311,7 @@ String stateJson() {
   uint32_t ranMs = (uint32_t)(millis() - pumpStartMs);
   uint32_t left = pumpOn ? (pumpDurMs - (ranMs < pumpDurMs ? ranMs : pumpDurMs)) / 1000 + 1 : 0;
   j += ",\"pumpPctNow\":" + String(pumpOn ? (softStarting ? 100 : pumpRunPct) : 0) + ",\"pump\":" + String(pumpOn ? 1 : 0) + ",\"left\":" + left + ",\"why\":" + jstr(pumpWhy.c_str());
-  j += ",\"light\":" + String(lightNow, 1) + ",\"sched\":" + String(scheduledLight(), 1) + ",\"ovr\":" + overrideLevel;
+  j += ",\"light\":" + String(lightNow, 1) + ",\"sched\":" + String(scheduledLight(), 1) + ",\"ovr\":" + overrideLevel + ",\"prev\":" + String(lightPreview ? 1 : 0) + ",\"duty\":" + String(lightDutyPct, 1);
   float use = dailyUseMl();
   j += ",\"ml\":" + String((int)tank.ml) + ",\"pct\":" + String(tankPct(), 1) + ",\"daysLeft\":" + String(use > 0 ? tank.ml / use : 999, 1) + ",\"use\":" + String((int)use);
   String nn; uint16_t nd = 0; time_t nw = nextWater(nn, nd);
@@ -342,15 +345,19 @@ void handleSave() {
     cleanName(w.name, server.arg(p + "name"), "Program");
     if (w.mode == 1 && (oldMode != 1 || oldIv != w.interval || w.anchor == 0)) w.anchor = dn;   // "every N days" counts from today
   }
-  for (int i = 0; i < 2; i++) {
+  bool lightSaved = false;
+  for (int i = 0; i < 1; i++) {
     String p = "l" + String(i); if (!server.hasArg(p + "en") || followL.length()) continue;
+    lightSaved = true;
     LightProg& l = cfg.l[i];
     l.en = server.arg(p + "en") == "1"; l.days = server.arg(p + "days").toInt() & 0x7F;
     int on = parseHM(server.arg(p + "on")), off = parseHM(server.arg(p + "off"));
     if (on != NO_START) l.on = on; if (off != NO_START) l.off = off;
     l.level = constrain(server.arg(p + "lvl").toInt(), 0, 100); l.ramp = constrain(server.arg(p + "ramp").toInt(), 0, 120);
-    cleanName(l.name, server.arg(p + "name"), "Light");
+    cleanName(l.name, server.arg(p + "name"), "Lights");
   }
+  cfg.l[1].en = 0;                                       // single master schedule
+  if (lightSaved && overrideLevel >= 0) { overrideLevel = -1; lightPreview = false; addLog("Light schedule saved - lights now follow it"); }
   if (server.hasArg("tank")) {
     cfg.tankMl = constrain(server.arg("tank").toInt(), 100, 100000); cfg.flowMlMin = constrain(server.arg("flow").toInt(), 50, 20000);
     cfg.evapMlDay = constrain(server.arg("evap").toInt(), 0, 5000); cfg.keptPct = constrain(server.arg("kept").toInt(), 0, 100);
@@ -477,10 +484,14 @@ void setupWeb() {
   server.on("/api/pump", []() { pumpStart(server.arg("s").toInt(), "Hand watering"); sendState(); });
   server.on("/api/stop", []() { pumpStop(true); sendState(); });
   server.on("/api/light", []() {
-    overrideLevel = constrain(server.arg("v").toInt(), 0, 100); overrideUntilMs = millis() + 2UL * 3600 * 1000;
-    addLog("Lights held at " + String(overrideLevel) + "%"); sendState();
+    overrideLevel = constrain(server.arg("v").toInt(), 0, 100);
+    lightPreview = server.arg("p") == "1";                 // preview from the schedule editor: shows now, whatever the time
+    overrideUntilMs = millis() + (lightPreview ? 15UL * 60 * 1000 : 2UL * 3600 * 1000);
+    outputLight(overrideLevel);                            // jump straight there so you can judge it
+    if (!lightPreview) addLog("Lights held at " + String(overrideLevel) + "%");
+    sendState();
   });
-  server.on("/api/resume", []() { overrideLevel = -1; addLog("Lights back on schedule"); sendState(); });
+  server.on("/api/resume", []() { overrideLevel = -1; lightPreview = false; addLog("Lights back on schedule"); sendState(); });
   server.on("/api/refill", []() {
     float ml = server.hasArg("ml") ? server.arg("ml").toFloat() : cfg.tankMl;
     tank.ml = constrain(ml, 0, (float)cfg.tankMl); tank.lastRefill = time(nullptr); saveTank();
@@ -531,8 +542,11 @@ void setupWeb() {
       else pumpStop(true);
     }
     if (dev == "light") {
-      overrideLevel = on ? 100 : 0; overrideUntilMs = millis() + 10UL * 60 * 1000;     // holds 10 min, then back to schedule
-      outputLight(overrideLevel); addLog(String("Test: lights ") + (on ? "ON" : "OFF"));
+      if (server.hasArg("v")) overrideLevel = constrain(server.arg("v").toInt(), 0, 100);   // dimmer
+      else overrideLevel = on ? 100 : 0;
+      lightPreview = false; overrideUntilMs = millis() + 10UL * 60 * 1000;                // holds 10 min, then back to schedule
+      outputLight(overrideLevel);
+      if (!server.hasArg("v")) addLog(String("Test: lights ") + (on ? "ON" : "OFF"));
     }
     sendState();
   });
@@ -647,7 +661,7 @@ void loop() {
   }
   if (ms - lastSaveMs >= 15UL * 60 * 1000) saveTank();
 
-  if (overrideLevel >= 0 && (int32_t)(ms - overrideUntilMs) >= 0) { overrideLevel = -1; addLog("Lights back on schedule"); }
+  if (overrideLevel >= 0 && (int32_t)(ms - overrideUntilMs) >= 0) { overrideLevel = -1; lightPreview = false; addLog("Lights back on schedule"); }
   static uint32_t lastLight = 0;
   if (ms - lastLight >= 200) {                                      // smooth glide toward the target
     lastLight = ms;
