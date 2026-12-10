@@ -80,8 +80,8 @@ uint16_t towerH10 = 0;          // height from the pump to the top of the cap, t
 struct CalPt { uint8_t p; uint16_t h10; };          // measured: at p % the water rose h10/10 inches
 CalPt cal[11]; uint8_t calN = 0;
 bool softStarting = false;
-int overrideLevel = -1; uint32_t overrideUntilMs = 0;     // manual light level, auto-resumes
-bool lightPreview = false;                                // level shown while editing the schedule
+bool manualMode = false; uint8_t manualLevel = 100;      // Manual: lights stay at this level until switched back to Schedule (kept through restarts)
+int previewLevel = -1; uint32_t previewUntilMs = 0;       // shown while editing the schedule, ends on save / stop / leaving the tab
 float lightNow = 0;                                       // % actually output
 float lightDutyPct = 0;                                   // PWM duty sent to the light switch (after the brightness curve)
 int32_t lastMinuteKey = -1;
@@ -194,7 +194,14 @@ void pumpStop(bool early) {
   tank.ml -= cfg.flowMlMin * pumpRunPct / 100.0f * ran / 60.0f * cfg.keptPct / 100.0f; if (tank.ml < 0) tank.ml = 0;
   saveTank(); if (early) addLog("Water stopped after " + String((int)ran) + " s");
 }
+void setManual(bool m, int lvl) {
+  bool was = manualMode; manualMode = m; if (lvl >= 0) manualLevel = constrain(lvl, 0, 100);
+  if (prefs.getUChar("lman", 255) != (uint8_t)manualMode) prefs.putUChar("lman", manualMode);
+  if (prefs.getUChar("llvl", 255) != manualLevel) prefs.putUChar("llvl", manualLevel);
+  if (was != manualMode) addLog(manualMode ? "Lights on manual" : "Lights following the schedule");
+}
 void loadPumpCfg() {
+  manualMode = prefs.getUChar("lman", 0) == 1; manualLevel = prefs.getUChar("llvl", 100); if (manualLevel > 100) manualLevel = 100;
   pumpPct = 100;   // speed control removed: this brushless pump ignores PWM, so always run full power
   towerH10 = prefs.getUShort("towerH10", 0);
   calN = 0; if (prefs.getBytesLength("cal") == sizeof(cal)) { prefs.getBytes("cal", cal, sizeof(cal)); calN = prefs.getUChar("calN", 0); if (calN > 11) calN = 0; }
@@ -311,7 +318,7 @@ String stateJson() {
   uint32_t ranMs = (uint32_t)(millis() - pumpStartMs);
   uint32_t left = pumpOn ? (pumpDurMs - (ranMs < pumpDurMs ? ranMs : pumpDurMs)) / 1000 + 1 : 0;
   j += ",\"pumpPctNow\":" + String(pumpOn ? (softStarting ? 100 : pumpRunPct) : 0) + ",\"pump\":" + String(pumpOn ? 1 : 0) + ",\"left\":" + left + ",\"why\":" + jstr(pumpWhy.c_str());
-  j += ",\"light\":" + String(lightNow, 1) + ",\"sched\":" + String(scheduledLight(), 1) + ",\"ovr\":" + overrideLevel + ",\"prev\":" + String(lightPreview ? 1 : 0) + ",\"duty\":" + String(lightDutyPct, 1);
+  j += ",\"light\":" + String(lightNow, 1) + ",\"sched\":" + String(scheduledLight(), 1) + ",\"manual\":" + String(manualMode ? 1 : 0) + ",\"man\":" + manualLevel + ",\"prev\":" + previewLevel + ",\"duty\":" + String(lightDutyPct, 1);
   float use = dailyUseMl();
   j += ",\"ml\":" + String((int)tank.ml) + ",\"pct\":" + String(tankPct(), 1) + ",\"daysLeft\":" + String(use > 0 ? tank.ml / use : 999, 1) + ",\"use\":" + String((int)use);
   String nn; uint16_t nd = 0; time_t nw = nextWater(nn, nd);
@@ -357,7 +364,7 @@ void handleSave() {
     cleanName(l.name, server.arg(p + "name"), "Lights");
   }
   cfg.l[1].en = 0;                                       // single master schedule
-  if (lightSaved && overrideLevel >= 0) { overrideLevel = -1; lightPreview = false; addLog("Light schedule saved - lights now follow it"); }
+  if (lightSaved) { previewLevel = -1; setManual(false, -1); }      // saving the schedule ends the preview; the lights follow it now
   if (server.hasArg("tank")) {
     cfg.tankMl = constrain(server.arg("tank").toInt(), 100, 100000); cfg.flowMlMin = constrain(server.arg("flow").toInt(), 50, 20000);
     cfg.evapMlDay = constrain(server.arg("evap").toInt(), 0, 5000); cfg.keptPct = constrain(server.arg("kept").toInt(), 0, 100);
@@ -483,15 +490,18 @@ void setupWeb() {
   server.on("/api/save", HTTP_POST, handleSave);
   server.on("/api/pump", []() { pumpStart(server.arg("s").toInt(), "Hand watering"); sendState(); });
   server.on("/api/stop", []() { pumpStop(true); sendState(); });
-  server.on("/api/light", []() {
-    overrideLevel = constrain(server.arg("v").toInt(), 0, 100);
-    lightPreview = server.arg("p") == "1";                 // preview from the schedule editor: shows now, whatever the time
-    overrideUntilMs = millis() + (lightPreview ? 15UL * 60 * 1000 : 2UL * 3600 * 1000);
-    outputLight(overrideLevel);                            // jump straight there so you can judge it
-    if (!lightPreview) addLog("Lights held at " + String(overrideLevel) + "%");
+  server.on("/api/light", []() {                     // manual control: ?mode=schedule | ?mode=manual[&v=0..100] | ?v=0..100 (manual)
+    if (server.arg("mode") == "schedule") setManual(false, -1);
+    else setManual(true, server.hasArg("v") ? server.arg("v").toInt() : -1);
+    if (manualMode && previewLevel < 0) outputLight(manualLevel);   // jump straight there
     sendState();
   });
-  server.on("/api/resume", []() { overrideLevel = -1; lightPreview = false; addLog("Lights back on schedule"); sendState(); });
+  server.on("/api/preview", []() {                   // schedule editor: show this level now, whatever the time
+    if (server.hasArg("off")) previewLevel = -1;
+    else { previewLevel = constrain(server.arg("v").toInt(), 0, 100); previewUntilMs = millis() + 15UL * 60 * 1000; outputLight(previewLevel); }
+    sendState();
+  });
+  server.on("/api/resume", []() { previewLevel = -1; setManual(false, -1); sendState(); });
   server.on("/api/refill", []() {
     float ml = server.hasArg("ml") ? server.arg("ml").toFloat() : cfg.tankMl;
     tank.ml = constrain(ml, 0, (float)cfg.tankMl); tank.lastRefill = time(nullptr); saveTank();
@@ -542,11 +552,8 @@ void setupWeb() {
       else pumpStop(true);
     }
     if (dev == "light") {
-      if (server.hasArg("v")) overrideLevel = constrain(server.arg("v").toInt(), 0, 100);   // dimmer
-      else overrideLevel = on ? 100 : 0;
-      lightPreview = false; overrideUntilMs = millis() + 10UL * 60 * 1000;                // holds 10 min, then back to schedule
-      outputLight(overrideLevel);
-      if (!server.hasArg("v")) addLog(String("Test: lights ") + (on ? "ON" : "OFF"));
+      setManual(true, server.hasArg("v") ? server.arg("v").toInt() : (on ? 100 : 0));        // same as the manual control
+      previewLevel = -1; outputLight(manualLevel);
     }
     sendState();
   });
@@ -661,12 +668,13 @@ void loop() {
   }
   if (ms - lastSaveMs >= 15UL * 60 * 1000) saveTank();
 
-  if (overrideLevel >= 0 && (int32_t)(ms - overrideUntilMs) >= 0) { overrideLevel = -1; lightPreview = false; addLog("Lights back on schedule"); }
+  if (previewLevel >= 0 && (int32_t)(ms - previewUntilMs) >= 0) previewLevel = -1;
   static uint32_t lastLight = 0;
   if (ms - lastLight >= 200) {                                      // smooth glide toward the target
     lastLight = ms;
-    float target = overrideLevel >= 0 ? overrideLevel : scheduledLight();
-    float step = 2.0f;                                              // % per 200 ms for manual / instant changes
+    bool hand = previewLevel >= 0 || manualMode;
+    float target = previewLevel >= 0 ? previewLevel : manualMode ? manualLevel : scheduledLight();
+    float step = hand ? 100.0f : 2.0f;                              // by hand: jump; schedule: glide 2 % per 200 ms
     float next = fabsf(target - lightNow) <= step ? target : lightNow + (target > lightNow ? step : -step);
     if (next != lightNow) outputLight(next);
   }

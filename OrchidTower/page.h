@@ -121,9 +121,12 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
   <div class="row" style="margin-top:10px"><button class="primary" onclick="water(10)">Mist 10 s</button><button class="primary" onclick="water(20)">Shower 20 s</button><button onclick="water(40)">Soak 40 s</button><button class="ghost" onclick="api('/api/stop')">Stop</button></div></div>
  <div class="card"><h2>Canopy light <small id="lightSub"></small></h2>
   <div class="glow"><div class="bulb" id="bulb"></div><div style="flex:1"><div class="big" id="lightPct">&ndash;</div><div class="muted" id="lightMode"></div></div></div>
-  <label>Hold brightness (returns to schedule after 2 h)</label>
-  <input type="range" min="0" max="100" id="ovr" onchange="api('/api/light?v='+this.value)">
-  <div class="row" style="margin-top:8px"><button class="ghost" onclick="api('/api/resume')">Back to schedule</button></div></div>
+  <div class="seg" style="margin-top:12px"><button id="lmS" onclick="setLightMode('schedule')">Schedule</button><button id="lmM" onclick="setLightMode('manual')">Manual</button></div>
+  <div id="manBox" style="display:none;margin-top:10px">
+   <label>Brightness <b id="manV"></b></label>
+   <input type="range" min="0" max="100" id="ovr" oninput="manSet(this.value)">
+   <div class="row" style="margin-top:8px"><button onclick="manSet(0,1)">Off</button><button onclick="manSet(25,1)">25%</button><button onclick="manSet(50,1)">50%</button><button class="primary" onclick="manSet(100,1)">Full</button></div>
+   <div class="hint">Manual stays on until you switch back to Schedule.</div></div></div>
  <div class="card"><h2>Nourish <small id="fertSub"></small></h2>
   <div id="fertText" class="muted"></div>
   <div class="row" style="margin-top:10px"><button class="orchid" id="fedBtn" onclick="fed()">Fed today</button></div></div>
@@ -144,7 +147,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
   <div class="hint">One schedule runs every light ring. While you set it up, the brightness slider shows on the lights straight away, whatever the time. The on / off times only take effect when you save.</div>
   <div id="lfollow"></div><div id="lprogs"></div>
   <div class="muted" id="lprev" style="margin-top:8px"></div>
-  <div class="row" style="margin-top:14px" id="lsave"><button class="primary" onclick="saveAll()">Save light schedule</button><button class="ghost" id="lcancel" style="display:none" onclick="api('/api/resume')">Stop preview</button></div></div>
+  <div class="row" style="margin-top:14px" id="lsave"><button class="primary" onclick="saveAll()">Save light schedule</button><button class="ghost" id="lcancel" style="display:none" onclick="api('/api/preview?off=1')">Stop preview</button></div></div>
 </section>
 
 <!-- ============ CARE ============ -->
@@ -169,7 +172,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
 <!-- ============ SETUP ============ -->
 <section class="tab" id="t-setup">
  <div class="card"><h2>Test the wiring</h2>
-  <div class="hint">Plain on / off, no schedules or fades. The pump test stops by itself after 60 s; the light test holds 10 min, then the schedule takes over again.</div>
+  <div class="hint">Plain on / off, no schedules or fades. The pump test stops by itself after 60 s. The light buttons switch the lights to Manual (Home tab) until you put them back on Schedule.</div>
   <div class="row" style="margin-top:10px"><b style="width:64px">Pump</b><button class="primary" id="tpOn" onclick="test('pump',1)">ON</button><button id="tpOff" onclick="test('pump',0)">OFF</button><span class="pill" id="tPump">&ndash;</span></div>
   <div class="row" style="margin-top:10px"><b style="width:64px">Lights</b><button class="primary" id="tlOn" onclick="test('light',1)">ON</button><button id="tlOff" onclick="test('light',0)">OFF</button><span class="pill" id="tLight">&ndash;</span></div>
   <label>Light dimmer <span id="tdimV"></span></label><input type="range" min="0" max="100" value="100" id="tdim" oninput="dimTest(this.value)">
@@ -230,7 +233,8 @@ const $=id=>document.getElementById(id);
 const DAYS=['S','M','T','W','T','F','S'];
 let CFG=null, ST=null, BASE='', TOWERS=[];
 function toast(t){const e=$('toast');e.textContent=t;e.classList.add('on');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('on'),1800);}
-function tab(b){document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));
+function tab(b){if(b.dataset.t!=='light'&&ST&&ST.prev>=0)api('/api/preview?off=1');
+ document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));
  document.querySelectorAll('.tab').forEach(s=>s.classList.toggle('on',s.id==='t-'+b.dataset.t));scrollTo(0,0);}
 let LASTBTN=null;
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b||b.closest('nav'))return;
@@ -244,9 +248,11 @@ function water(s){api('/api/pump?s='+s);toast('Rain for '+s+' s');}
 function refill(){api('/api/refill');toast('Reservoir full');}
 function setLevel(){const v=$('setMl').value;if(v!=='')api('/api/refill?ml='+v).then(()=>toast('Level set'));}
 function fed(){api('/api/fed');toast('Noted in the journal');}
-let DIMT=0,PRVT=0;
+let DIMT=0,PRVT=0,MANT=0,MANHOLD=0;
 function dimTest(v){$('tdimV').textContent=v+'%';clearTimeout(DIMT);DIMT=setTimeout(()=>api('/api/test?dev=light&v='+v),120);}
-function previewLight(v){clearTimeout(PRVT);PRVT=setTimeout(()=>api('/api/light?p=1&v='+v),120);}
+function previewLight(v){clearTimeout(PRVT);PRVT=setTimeout(()=>api('/api/preview?v='+v),120);}
+function setLightMode(m){api('/api/light?mode='+m);toast(m==='manual'?'Manual control':'Following the schedule');}
+function manSet(v,now){$('manV').textContent=v+'%';$('ovr').value=v;MANHOLD=Date.now()+1500;clearTimeout(MANT);MANT=setTimeout(()=>api('/api/light?mode=manual&v='+v),now?0:120);}
 function test(d,on){api('/api/test?dev='+d+'&on='+on);
  toast((d==='pump'?'Pump ':'Lights ')+(on?'ON':'OFF'));}
 async function postJ(u,o){const r=await fetch(BASE+u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o)});return r.json();}
@@ -284,9 +290,11 @@ function show(s){ST=s;
  const lv=s.light;$('lightPct').textContent=Math.round(lv)+'%';
  $('bulb').style.background='radial-gradient(circle at 40% 35%,rgba(255,244,214,'+(0.15+lv/110)+'),rgba(217,184,106,'+(lv/160)+') 60%,transparent 75%)';
  $('bulb').style.boxShadow='0 0 '+(lv*0.6)+'px rgba(243,223,168,'+(lv/140)+')';
- $('lightMode').textContent=s.ovr>=0?(s.prev?'Previewing the schedule at '+s.ovr+'%':'Held by hand at '+s.ovr+'%'):'Following the schedule';
- $('lprev').textContent=s.prev?'Previewing '+s.ovr+'% now. Save to let the on / off times take over.':'';$('lcancel').style.display=s.prev?'':'none';
- if(document.activeElement!==$('ovr'))$('ovr').value=s.ovr>=0?s.ovr:Math.round(s.sched);
+ $('lightMode').textContent=s.prev>=0?'Previewing the schedule at '+s.prev+'%':s.manual?'Manual at '+s.man+'%':'Following the schedule';
+ $('lmS').classList.toggle('on',!s.manual);$('lmM').classList.toggle('on',!!s.manual);$('manBox').style.display=s.manual?'':'none';
+ if(Date.now()>MANHOLD&&document.activeElement!==$('ovr')){$('ovr').value=s.man;$('manV').textContent=s.man+'%';}
+ $('lprev').innerHTML=s.prev>=0?'<b>The lights are showing '+s.prev+'% now</b> so you can judge it. Save to let the on / off times take over.':(s.manual?'The lights are on Manual (Home tab), so the schedule is paused. Saving here switches them back to the schedule.':'');
+ $('lcancel').style.display=s.prev>=0?'':'none';
  // feeding
  let ft='';const due=CFG&&CFG.fertEn&&s.fertIn<=0;
  if(!CFG||!CFG.fertEn)ft='Reminders are off (Care tab).';
