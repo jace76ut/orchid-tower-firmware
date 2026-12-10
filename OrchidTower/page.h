@@ -322,7 +322,7 @@ async function poll(){await refresh();setTimeout(poll,ST&&ST.pump?1000:3000);}
 // ---------- program editors
 function waterEditor(p,i){
  const d=el('<div class="prog"><div class="row"><label class="switch"><input type="checkbox" '+(p.en?'checked':'')+'><i></i></label>'+
-  '<input class="nm" value="'+esc(p.name)+'" style="flex:1;font-family:Georgia,serif;font-size:17px;color:var(--gold2)"></div>'+
+  '<input class="nm" value="'+esc(p.name)+'" style="flex:1;font-family:Georgia,serif;font-size:17px;color:var(--gold2)"><button class="ghost del" onclick="delWater('+i+')">Delete</button></div>'+
   '<label>Repeat</label><div class="seg"><button data-m="0">Days of the week</button><button data-m="1">Every few days</button></div>'+
   '<div class="dwrap" style="margin-top:8px"></div><div class="iwrap row" style="margin-top:8px"><span class="muted">every</span><select class="iv"></select><span class="muted">days, counting from the day you save</span></div>'+
   '<label>Start times</label><div class="times"></div>'+
@@ -341,7 +341,7 @@ function waterEditor(p,i){
  return d;}
 function lightEditor(p,i){
  const d=el('<div class="prog"><div class="row"><label class="switch"><input type="checkbox" '+(p.en?'checked':'')+'><i></i></label>'+
-  '<span style="flex:1;font-family:Georgia,serif;font-size:17px;color:var(--gold2)">Schedule on</span><input class="nm" type="hidden" value="'+esc(p.name)+'"></div>'+
+  '<span style="flex:1;font-family:Georgia,serif;font-size:17px;color:var(--gold2)">Schedule on</span><input class="nm" type="hidden" value="'+esc(p.name)+'"><button class="ghost del" onclick="delLight()">Delete</button></div>'+
   '<label>Days</label><div class="dwrap"></div>'+
   '<div class="row"><div><label>Lights on</label><input type="time" class="on" value="'+p.on+'"></div><div><label>Lights off</label><input type="time" class="off" value="'+p.off+'"></div></div>'+
   '<label>Brightness <span class="lv">'+p.lvl+'%</span></label><input type="range" class="lvl" min="5" max="100" value="'+p.lvl+'">'+
@@ -374,6 +374,13 @@ function render(c){CFG=c;
  $('lprogs').classList.toggle('follow',fl);$('lsave').style.display=fl?'none':'';
  $('lfollow').innerHTML=fl?'<div class="banner">This tower follows <b>'+esc(hostName(c.followL))+'</b>\'s light schedule. Edit it on that tower, or choose "Its own schedule" on the Setup tab.</div>':'';
  document.title=(c.name||'Orchid')+' - Orchid Tower';}
+async function saveRaw(o,msg){try{const r=await fetch(BASE+'/api/save',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o)});
+ render(await r.json());mark(true);toast(msg);refresh();}catch(e){mark(false);toast('Could not save');}}
+function delWater(i){const n=CFG.w[i].name||('Program '+(i+1));if(!confirm('Delete the rain program "'+n+'"? Its start times are cleared and it is switched off.'))return;
+ const q='w'+i,o={};o[q+'en']=0;o[q+'name']='Program '+(i+1);o[q+'mode']=0;o[q+'days']=127;o[q+'iv']=2;o[q+'dur']=20;for(let k=0;k<4;k++)o[q+'s'+k]='';
+ saveRaw(o,'Rain program deleted');}
+function delLight(){if(!confirm('Delete the light schedule? The lights stop following any times until you set a new one.'))return;
+ saveRaw({l0en:0,l0name:'Lights',l0days:127,l0on:'07:00',l0off:'19:00',l0lvl:80,l0ramp:30},'Light schedule deleted');}
 async function saveAll(){const o={};WED.forEach(e=>Object.assign(o,e.collect()));LED.forEach(e=>Object.assign(o,e.collect()));
  ['tank','flow','kept','evap','low','fertDays','flush'].forEach(k=>o[k]=$('c-'+k).value);o.fertEn=$('c-fertEn').checked?1:0;o.tz=$('c-tz').value;
  try{const r=await fetch(BASE+'/api/save',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o)});
