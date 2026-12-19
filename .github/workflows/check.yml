@@ -1,0 +1,39 @@
+name: Check firmware compiles
+
+# Compile-only check for pull requests. It never publishes a release, so nothing reaches the towers
+# until a change is merged to main (build.yml publishes that).
+on:
+  pull_request:
+    paths: ['OrchidTower/**', '.github/workflows/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Install the ESP32 core (same version as build.yml)
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.12
+
+      - name: Compile
+        run: |
+          arduino-cli compile \
+            --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB" \
+            --warnings default \
+            --output-dir build OrchidTower
+          ls -l build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OrchidTower-test-build
+          path: build/OrchidTower.ino.bin

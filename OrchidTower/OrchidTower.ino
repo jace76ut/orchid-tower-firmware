@@ -4,8 +4,9 @@
   * Joins your home Wi-Fi (set it on the Setup tab) -> open  http://orchid-XXXX.local  (shown on Setup)
   * Always keeps its own network too:  OrchidTower-XXXX / orchid1234  -> http://192.168.4.1
   * Watering programs (like a sprinkler controller): days of the week OR every N days,
-    up to 4 start times, run length in seconds.
-  * Light schedule: one master schedule for all light rings - on/off times, days, brightness, instant or dawn/dusk fade.
+    up to 4 start times or a repeat (every N minutes / hours, until a set time), run length in seconds, minutes or hours.
+  * Light schedule: one master schedule for all light rings - on time, off time or "on for" minutes / hours,
+    optional repeat every N minutes / hours, days, brightness, instant or dawn/dusk fade.
   * Water-remaining estimate: pump run time x flow x "kept" % + daily evaporation.
   * Fertilizer reminders with a periodic flush / fresh-water reminder.
   * One-tap updates: every push to github.com/jace76ut/orchid-tower-firmware is built by GitHub and published
@@ -44,15 +45,22 @@ const char* FW_REPO = "jace76ut/orchid-tower-firmware";     // where finished bu
 // ------------------------------------------------------------------ pins & limits
 const int PUMP_PIN = 4, LIGHT_PIN = 5, RGB_PIN = 48;
 const int LIGHT_FREQ = 1000, LIGHT_BITS = 10;          // 1 kHz, 0..1023 for smooth fades
-const uint16_t PUMP_MAX_S = 300;                       // no single run longer than 5 min
+const uint32_t PUMP_MAX_S = 4000000UL;                 // timer limit only (~46 days); the operator sets the run length
 String apSsid;                                         // "OrchidTower-XXXX" (last 4 of this board's MAC)
 String apPass = "orchid1234";                          // tower network + Arduino IDE upload password (changeable on Setup)
 
 // ------------------------------------------------------------------ settings
-const uint16_t CFG_VER = 4;          // bumped: clears the old sample schedules on boards that saved them
+const uint16_t CFG_VER = 5;          // 5: run lengths in seconds / minutes / hours (version 4 settings are carried over)
 const uint16_t NO_START = 0xFFFF;
-struct WaterProg { uint8_t en, mode, days, interval; uint16_t starts[4]; uint16_t dur; int32_t anchor; char name[20]; };
-struct LightProg { uint8_t en, days, level, ramp; uint16_t on, off; char name[20]; };
+enum { U_SEC = 0, U_MIN = 1, U_HOUR = 2 };
+// Pump program: dur in seconds (durUnit = how it is shown). every > 0: repeat every that many minutes from the first
+// start time, up to and including "until" (NO_START = until the end of the day); everyUnit = how it is shown.
+struct WaterProg { uint8_t en, mode, days, interval; uint16_t starts[4]; uint32_t dur; uint8_t durUnit; int32_t anchor; char name[20];
+                   uint16_t every, until; uint8_t everyUnit; };
+// Light schedule: useFor 0 = off at "off", 1 = stay on "onFor" minutes. every > 0: the on period repeats every that many
+// minutes, through the 24 hours from the on time.
+struct LightProg { uint8_t en, days, level, ramp; uint16_t on, off; char name[20];
+                   uint8_t useFor, forUnit, everyUnit; uint16_t onFor, every; };
 struct Config {
   uint16_t ver;
   WaterProg w[3];
@@ -63,7 +71,15 @@ struct Config {
   uint8_t fertEn, fertDays, flushEvery;
   char tz[48];
 };
+// Version 4 layout, kept only to carry old saved settings over
+struct WaterProgV4 { uint8_t en, mode, days, interval; uint16_t starts[4]; uint16_t dur; int32_t anchor; char name[20]; };
+struct LightProgV4 { uint8_t en, days, level, ramp; uint16_t on, off; char name[20]; };
+struct ConfigV4 {
+  uint16_t ver; WaterProgV4 w[3]; LightProgV4 l[2]; uint32_t tankMl, flowMlMin; uint16_t evapMlDay;
+  uint8_t keptPct, lowPct; uint8_t fertEn, fertDays, flushEvery; char tz[48];
+};
 struct TankState { float ml; uint32_t lastFed, lastRefill; uint16_t fedCount; };
+uint32_t unitSecs(uint8_t u) { return u == U_HOUR ? 3600UL : u == U_MIN ? 60UL : 1UL; }
 
 Config cfg;
 TankState tank;
@@ -72,6 +88,11 @@ WebServer server(80);
 
 // ------------------------------------------------------------------ runtime state
 bool pumpOn = false; uint32_t pumpStartMs = 0, pumpDurMs = 0; String pumpWhy;
+String fmtDur(uint32_t s) {                        // 45 s, 20 min, 1 h 30 min
+  if (s < 60) return String(s) + " s";
+  if (s < 3600) return s % 60 ? String(s / 60) + " min " + String(s % 60) + " s" : String(s / 60) + " min";
+  return s % 3600 / 60 ? String(s / 3600) + " h " + String(s % 3600 / 60) + " min" : String(s / 3600) + " h";
+}
 // ---- variable pump speed (PWM on GPIO 4). Settings live in their own flash keys so older settings are kept.
 const int PUMP_FREQ = 1000, PUMP_BITS = 10;
 uint8_t pumpPct = 100;          // power used by schedules and hand watering (Care tab)
@@ -152,10 +173,10 @@ void setRGB(uint8_t r, uint8_t g, uint8_t b) {
 // ------------------------------------------------------------------ settings storage
 void defaults() {
   memset(&cfg, 0, sizeof(cfg)); cfg.ver = CFG_VER;
-  for (int i = 0; i < 3; i++) { WaterProg& p = cfg.w[i]; for (int k = 0; k < 4; k++) p.starts[k] = NO_START; p.days = 0x7F; p.interval = 2; p.dur = 20; }
+  for (int i = 0; i < 3; i++) { WaterProg& p = cfg.w[i]; for (int k = 0; k < 4; k++) p.starts[k] = NO_START; p.days = 0x7F; p.interval = 2; p.dur = 20; p.durUnit = U_SEC; p.every = 0; p.until = NO_START; p.everyUnit = U_HOUR; }
   // no schedules out of the box: every program starts switched off with no start times
   strcpy(cfg.w[0].name, "Rain 1"); strcpy(cfg.w[1].name, "Rain 2"); strcpy(cfg.w[2].name, "Rain 3");
-  for (int i = 0; i < 2; i++) { LightProg& l = cfg.l[i]; l.en = 0; l.days = 0x7F; l.on = 7 * 60; l.off = 19 * 60; l.level = 80; l.ramp = 30; }
+  for (int i = 0; i < 2; i++) { LightProg& l = cfg.l[i]; l.en = 0; l.days = 0x7F; l.on = 7 * 60; l.off = 19 * 60; l.level = 80; l.ramp = 30; l.useFor = 0; l.onFor = 12 * 60; l.forUnit = U_HOUR; l.every = 0; l.everyUnit = U_HOUR; }
   strcpy(cfg.l[0].name, "Light 1"); strcpy(cfg.l[1].name, "Light 2");
   cfg.tankMl = 4000; cfg.flowMlMin = 1600; cfg.evapMlDay = 60; cfg.keptPct = 5; cfg.lowPct = 15;
   cfg.fertEn = 1; cfg.fertDays = 7; cfg.flushEvery = 4;
@@ -163,8 +184,31 @@ void defaults() {
 }
 void saveCfg() { prefs.putBytes("cfg", &cfg, sizeof(cfg)); }
 void saveTank() { prefs.putBytes("tank", &tank, sizeof(tank)); lastSaveMs = millis(); }
+bool migrateV4() {                               // carry version 4 settings over unchanged (run lengths stay in seconds)
+  ConfigV4* o = (ConfigV4*)malloc(sizeof(ConfigV4)); if (!o) return false;
+  prefs.getBytes("cfg", o, sizeof(ConfigV4));
+  bool ok = o->ver == 4;
+  if (ok) {
+    defaults();
+    for (int i = 0; i < 3; i++) {
+      WaterProg& p = cfg.w[i]; const WaterProgV4& q = o->w[i];
+      p.en = q.en; p.mode = q.mode; p.days = q.days; p.interval = q.interval; memcpy(p.starts, q.starts, sizeof(p.starts));
+      p.dur = q.dur; p.durUnit = U_SEC; p.anchor = q.anchor; memcpy(p.name, q.name, sizeof(p.name));
+    }
+    for (int i = 0; i < 2; i++) {
+      LightProg& l = cfg.l[i]; const LightProgV4& q = o->l[i];
+      l.en = q.en; l.days = q.days; l.level = q.level; l.ramp = q.ramp; l.on = q.on; l.off = q.off; memcpy(l.name, q.name, sizeof(l.name));
+    }
+    cfg.tankMl = o->tankMl; cfg.flowMlMin = o->flowMlMin; cfg.evapMlDay = o->evapMlDay; cfg.keptPct = o->keptPct; cfg.lowPct = o->lowPct;
+    cfg.fertEn = o->fertEn; cfg.fertDays = o->fertDays; cfg.flushEvery = o->flushEvery; memcpy(cfg.tz, o->tz, sizeof(cfg.tz));
+    cfg.ver = CFG_VER; saveCfg();
+  }
+  free(o); return ok;
+}
 void loadAll() {
-  if (prefs.getBytesLength("cfg") == sizeof(cfg)) { prefs.getBytes("cfg", &cfg, sizeof(cfg)); if (cfg.ver != CFG_VER) defaults(); }
+  size_t n = prefs.getBytesLength("cfg");
+  if (n == sizeof(cfg)) { prefs.getBytes("cfg", &cfg, sizeof(cfg)); if (cfg.ver != CFG_VER) defaults(); }
+  else if (n == sizeof(ConfigV4)) { if (!migrateV4()) defaults(); }
   else defaults();
   if (prefs.getBytesLength("tank") == sizeof(tank)) prefs.getBytes("tank", &tank, sizeof(tank));
   else { tank.ml = cfg.tankMl; tank.lastFed = 0; tank.lastRefill = 0; tank.fedCount = 0; }
@@ -179,20 +223,21 @@ void pumpDuty(uint8_t pct) {
   ledcWrite(1, d);
 #endif
 }
-void pumpStartP(uint16_t sec, const String& why, uint8_t pct) {   // pct 0 = the tower's pump power setting
+void pumpStartP(uint32_t sec, const String& why, uint8_t pct) {   // pct 0 = the tower's pump power setting
   if (sec == 0) return; if (sec > PUMP_MAX_S) sec = PUMP_MAX_S;
   if (pumpOn) return;
   pumpRunPct = pct ? pct : pumpPct;
   pumpOn = true; pumpStartMs = millis(); pumpDurMs = sec * 1000UL; pumpWhy = why;
   softStarting = pumpRunPct < 100; pumpDuty(100);        // soft start: 1 s at full power to get the water moving, then settle
-  addLog("Water: " + why + " (" + String(sec) + " s at " + String(pumpRunPct) + "%)");
+  addLog("Water: " + why + " (" + fmtDur(sec) + ")");
 }
+float runUseMl(float ranS) { return cfg.flowMlMin * pumpRunPct / 100.0f * ranS / 60.0f * cfg.keptPct / 100.0f; }   // water kept by the tower during a run
 void pumpStop(bool early) {
   if (!pumpOn) return;
   float ran = (millis() - pumpStartMs) / 1000.0f;
   pumpDuty(0); pumpOn = false; softStarting = false;
-  tank.ml -= cfg.flowMlMin * pumpRunPct / 100.0f * ran / 60.0f * cfg.keptPct / 100.0f; if (tank.ml < 0) tank.ml = 0;
-  saveTank(); if (early) addLog("Water stopped after " + String((int)ran) + " s");
+  tank.ml -= runUseMl(ran); if (tank.ml < 0) tank.ml = 0;
+  saveTank(); if (early) addLog("Water stopped after " + fmtDur((uint32_t)ran));
 }
 void setManual(bool m, int lvl) {
   bool was = manualMode; manualMode = m; if (lvl >= 0) manualLevel = constrain(lvl, 0, 100);
@@ -207,21 +252,32 @@ void loadPumpCfg() {
   calN = 0; if (prefs.getBytesLength("cal") == sizeof(cal)) { prefs.getBytes("cal", cal, sizeof(cal)); calN = prefs.getUChar("calN", 0); if (calN > 11) calN = 0; }
 }
 void saveCal() { prefs.putBytes("cal", cal, sizeof(cal)); prefs.putUChar("calN", calN); }
-void pumpStart(uint16_t sec, const String& why) { pumpStartP(sec, why, 0); }
-float tankPct() { return cfg.tankMl ? 100.0f * tank.ml / cfg.tankMl : 0; }
+void pumpStart(uint32_t sec, const String& why) { pumpStartP(sec, why, 0); }
+float tankNowMl() {                               // estimate right now, counting the run in progress
+  float ml = tank.ml; if (pumpOn) ml -= runUseMl((millis() - pumpStartMs) / 1000.0f); return ml < 0 ? 0 : ml;
+}
+float tankPct() { return cfg.tankMl ? 100.0f * tankNowMl() / cfg.tankMl : 0; }
 
 // ------------------------------------------------------------------ lights
+int lightDur(const LightProg& p) {                // minutes the lights stay on each time
+  if (p.useFor) return p.onFor ? p.onFor : 1;
+  int dur = ((int)p.off - (int)p.on + 1440) % 1440; return dur == 0 ? 1440 : dur;
+}
 float progFactor(const LightProg& p, float m, const tm& today, const tm& yday) {
-  int dur = ((int)p.off - (int)p.on + 1440) % 1440; if (dur == 0) dur = 1440;
+  int dur = lightDur(p), reps = p.every ? (1439 / p.every) + 1 : 1;   // repeats fit in the 24 hours from the on time
   float best = 0;
   for (int k = 0; k < 2; k++) {
     const tm& d = k == 0 ? today : yday;
     if (!(p.days & (1 << d.tm_wday))) continue;
-    float s = k == 0 ? m - p.on : m + 1440 - p.on;
-    if (s < 0 || s >= dur) continue;
-    float f = 1;
-    if (p.ramp) { f = min(f, s / p.ramp); f = min(f, (dur - s) / p.ramp); }
-    best = max(best, f);
+    float base = k == 0 ? m - p.on : m + 1440 - p.on;          // minutes since that day's on time
+    for (int r = 0; r < reps; r++) {
+      float s = base - (float)r * p.every;
+      if (s < 0) break;
+      if (s >= dur) continue;
+      float f = 1;
+      if (p.ramp) { f = min(f, s / p.ramp); f = min(f, (dur - s) / p.ramp); }
+      best = max(best, f);
+    }
   }
   return best * p.level;
 }
@@ -246,29 +302,46 @@ void outputLight(float pct) {
 }
 
 // ------------------------------------------------------------------ schedule
+// pump start times on a watering day, as minutes of the day
+int lastRepeat(const WaterProg& p) { return p.until != NO_START && p.until >= p.starts[0] ? p.until : 1439; }
+bool startsAt(const WaterProg& p, int m) {
+  if (!p.every) { for (int k = 0; k < 4; k++) if (p.starts[k] == m) return true; return false; }
+  if (p.starts[0] == NO_START || m < p.starts[0] || m > lastRepeat(p)) return false;
+  return (m - p.starts[0]) % p.every == 0;
+}
+int startsPerDay(const WaterProg& p) {
+  if (!p.every) { int n = 0; for (int k = 0; k < 4; k++) if (p.starts[k] != NO_START) n++; return n; }
+  return p.starts[0] == NO_START ? 0 : (lastRepeat(p) - p.starts[0]) / p.every + 1;
+}
+int firstStartFrom(const WaterProg& p, int from) {   // first start at or after minute "from", or -1
+  if (!p.every) { int b = -1; for (int k = 0; k < 4; k++) if (p.starts[k] != NO_START && p.starts[k] >= from && (b < 0 || p.starts[k] < b)) b = p.starts[k]; return b; }
+  if (p.starts[0] == NO_START) return -1;
+  int s0 = p.starts[0]; int v = from <= s0 ? s0 : s0 + ((from - s0 + p.every - 1) / p.every) * p.every;
+  return v <= lastRepeat(p) ? v : -1;
+}
 void everyMinute() {
   tm t = localNow(); int32_t key = dayNum(t) * 1440 + t.tm_hour * 60 + t.tm_min;
   if (key == lastMinuteKey) return; lastMinuteKey = key;
   int m = t.tm_hour * 60 + t.tm_min;
   for (auto& p : cfg.w) {
     if (!p.en || !waterDay(p, t)) continue;
-    for (int k = 0; k < 4; k++) if (p.starts[k] == m) {
+    if (startsAt(p, m)) {
       if (tankPct() < cfg.lowPct) addLog(String("Skipped ") + p.name + ": water low");
       else pumpStart(p.dur, p.name);
     }
   }
 }
-time_t nextWater(String& name, uint16_t& dur) {
+time_t nextWater(String& name, uint32_t& dur) {
   if (!timeValid()) return 0;
   time_t now = time(nullptr), best = 0;
+  tm t = localNow(); int nowMin = t.tm_hour * 60 + t.tm_min;
   for (int off = 0; off < 15 && !best; off++) {
     tm d = dayStart(off);
     for (auto& p : cfg.w) {
       if (!p.en || !waterDay(p, d)) continue;
-      for (int k = 0; k < 4; k++) if (p.starts[k] != NO_START) {
-        time_t e = atMinute(d, p.starts[k]);
-        if (e > now && (!best || e < best)) { best = e; name = p.name; dur = p.dur; }
-      }
+      int m = firstStartFrom(p, off == 0 ? nowMin + 1 : 0); if (m < 0) continue;
+      time_t e = atMinute(d, m);
+      if (e > now && (!best || e < best)) { best = e; name = p.name; dur = p.dur; }
     }
   }
   return best;
@@ -276,7 +349,7 @@ time_t nextWater(String& name, uint16_t& dur) {
 float dailyUseMl() {
   float use = cfg.evapMlDay;
   for (auto& p : cfg.w) {
-    if (!p.en) continue; int n = 0; for (int k = 0; k < 4; k++) if (p.starts[k] != NO_START) n++;
+    if (!p.en) continue; int n = startsPerDay(p);
     float perDay = p.mode == 0 ? __builtin_popcount(p.days) / 7.0f : 1.0f / (p.interval ? p.interval : 1);
     use += n * perDay * p.dur / 60.0f * cfg.flowMlMin * pumpPct / 100.0f * cfg.keptPct / 100.0f;
   }
@@ -289,14 +362,14 @@ String configJson() {
   String j = "{\"w\":[";
   for (int i = 0; i < 3; i++) {
     const WaterProg& p = cfg.w[i]; if (i) j += ",";
-    j += "{\"en\":" + String(p.en) + ",\"mode\":" + p.mode + ",\"days\":" + p.days + ",\"iv\":" + p.interval + ",\"dur\":" + p.dur + ",\"name\":" + jstr(p.name) + ",\"st\":[";
+    j += "{\"en\":" + String(p.en) + ",\"mode\":" + p.mode + ",\"days\":" + p.days + ",\"iv\":" + p.interval + ",\"dur\":" + String(p.dur) + ",\"du\":" + p.durUnit + ",\"ev\":" + p.every + ",\"evu\":" + p.everyUnit + ",\"until\":\"" + (p.until == NO_START ? String("") : hm(p.until)) + "\",\"name\":" + jstr(p.name) + ",\"st\":[";
     for (int k = 0; k < 4; k++) { if (k) j += ","; j += p.starts[k] == NO_START ? String("\"\"") : "\"" + hm(p.starts[k]) + "\""; }
     j += "]}";
   }
   j += "],\"l\":[";
   for (int i = 0; i < 2; i++) {
     const LightProg& p = cfg.l[i]; if (i) j += ",";
-    j += "{\"en\":" + String(p.en) + ",\"days\":" + p.days + ",\"on\":\"" + hm(p.on) + "\",\"off\":\"" + hm(p.off) + "\",\"lvl\":" + p.level + ",\"ramp\":" + p.ramp + ",\"name\":" + jstr(p.name) + "}";
+    j += "{\"en\":" + String(p.en) + ",\"days\":" + p.days + ",\"on\":\"" + hm(p.on) + "\",\"off\":\"" + hm(p.off) + "\",\"lvl\":" + p.level + ",\"ramp\":" + p.ramp + ",\"use\":" + p.useFor + ",\"for\":" + p.onFor + ",\"fu\":" + p.forUnit + ",\"ev\":" + p.every + ",\"evu\":" + p.everyUnit + ",\"name\":" + jstr(p.name) + "}";
   }
   j += "],\"tank\":" + String(cfg.tankMl) + ",\"flow\":" + cfg.flowMlMin + ",\"evap\":" + cfg.evapMlDay + ",\"kept\":" + cfg.keptPct + ",\"low\":" + cfg.lowPct;
   j += ",\"fertEn\":" + String(cfg.fertEn) + ",\"fertDays\":" + cfg.fertDays + ",\"flush\":" + cfg.flushEvery + ",\"tz\":" + jstr(cfg.tz);
@@ -320,8 +393,8 @@ String stateJson() {
   j += ",\"pumpPctNow\":" + String(pumpOn ? (softStarting ? 100 : pumpRunPct) : 0) + ",\"pump\":" + String(pumpOn ? 1 : 0) + ",\"left\":" + left + ",\"why\":" + jstr(pumpWhy.c_str());
   j += ",\"light\":" + String(lightNow, 1) + ",\"sched\":" + String(scheduledLight(), 1) + ",\"manual\":" + String(manualMode ? 1 : 0) + ",\"man\":" + manualLevel + ",\"prev\":" + previewLevel + ",\"duty\":" + String(lightDutyPct, 1);
   float use = dailyUseMl();
-  j += ",\"ml\":" + String((int)tank.ml) + ",\"pct\":" + String(tankPct(), 1) + ",\"daysLeft\":" + String(use > 0 ? tank.ml / use : 999, 1) + ",\"use\":" + String((int)use);
-  String nn; uint16_t nd = 0; time_t nw = nextWater(nn, nd);
+  j += ",\"ml\":" + String((int)tankNowMl()) + ",\"pct\":" + String(tankPct(), 1) + ",\"daysLeft\":" + String(use > 0 ? tankNowMl() / use : 999, 1) + ",\"use\":" + String((int)use);
+  String nn; uint32_t nd = 0; time_t nw = nextWater(nn, nd);
   j += ",\"next\":" + String((uint32_t)nw) + ",\"nextName\":" + jstr(nn.c_str()) + ",\"nextDur\":" + nd;
   long fertIn = 0; bool flushNext = cfg.flushEvery && (tank.fedCount % cfg.flushEvery) == (uint16_t)(cfg.flushEvery - 1);
   if (cfg.fertEn) fertIn = tank.lastFed ? ((long)tank.lastFed + (long)cfg.fertDays * 86400L - (long)now) : 0;
@@ -347,8 +420,14 @@ void handleSave() {
     uint8_t oldMode = w.mode, oldIv = w.interval;
     w.en = server.arg(p + "en") == "1"; w.mode = server.arg(p + "mode").toInt() ? 1 : 0;
     w.days = server.arg(p + "days").toInt() & 0x7F; w.interval = constrain(server.arg(p + "iv").toInt(), 1, 30);
-    w.dur = constrain(server.arg(p + "dur").toInt(), 1, PUMP_MAX_S);
+    uint8_t du = constrain(server.arg(p + "du").toInt(), 0, 2);      // run length: number + unit (seconds / minutes / hours)
+    uint32_t mult = unitSecs(du), v = (uint32_t)max(1L, server.arg(p + "dur").toInt());
+    w.durUnit = du; w.dur = v > PUMP_MAX_S / mult ? PUMP_MAX_S / mult * mult : v * mult;
     for (int k = 0; k < 4; k++) w.starts[k] = parseHM(server.arg(p + "s" + k));
+    w.everyUnit = server.arg(p + "evu").toInt() == U_MIN ? U_MIN : U_HOUR;          // repeat every N minutes / hours
+    w.every = server.arg(p + "rep") == "1" ? constrain(server.arg(p + "ev").toInt() * (long)(unitSecs(w.everyUnit) / 60), 1L, 1440L) : 0;
+    w.until = parseHM(server.arg(p + "until"));
+    if (w.every && w.starts[0] == NO_START) for (int k = 1; k < 4; k++) if (w.starts[k] != NO_START) { w.starts[0] = w.starts[k]; break; }
     cleanName(w.name, server.arg(p + "name"), "Program");
     if (w.mode == 1 && (oldMode != 1 || oldIv != w.interval || w.anchor == 0)) w.anchor = dn;   // "every N days" counts from today
   }
@@ -361,6 +440,11 @@ void handleSave() {
     int on = parseHM(server.arg(p + "on")), off = parseHM(server.arg(p + "off"));
     if (on != NO_START) l.on = on; if (off != NO_START) l.off = off;
     l.level = constrain(server.arg(p + "lvl").toInt(), 0, 100); l.ramp = constrain(server.arg(p + "ramp").toInt(), 0, 120);
+    l.useFor = server.arg(p + "use") == "1";                                       // off time, or "on for" N minutes / hours
+    l.forUnit = server.arg(p + "fu").toInt() == U_MIN ? U_MIN : U_HOUR;
+    if (server.hasArg(p + "for")) l.onFor = constrain(server.arg(p + "for").toInt() * (long)(unitSecs(l.forUnit) / 60), 1L, 1440L);
+    l.everyUnit = server.arg(p + "evu").toInt() == U_MIN ? U_MIN : U_HOUR;         // repeat every N minutes / hours
+    l.every = server.arg(p + "rep") == "1" ? constrain(server.arg(p + "ev").toInt() * (long)(unitSecs(l.everyUnit) / 60), 1L, 1440L) : 0;
     cleanName(l.name, server.arg(p + "name"), "Lights");
   }
   cfg.l[1].en = 0;                                       // single master schedule
@@ -385,11 +469,12 @@ void handleSave() {
 // ------------------------------------------------------------------ multi-tower
 String schedText() {                       // compact schedule export another tower can copy
   String t;
-  for (int i = 0; i < 3; i++) { const WaterProg& p = cfg.w[i]; char b[96];
-    snprintf(b, sizeof b, "W %d %d %d %d %d %d %ld %u %u %u %u|%s\n", i, p.en, p.mode, p.days, p.interval, p.dur, (long)p.anchor,
-             p.starts[0], p.starts[1], p.starts[2], p.starts[3], p.name); t += b; }
-  for (int i = 0; i < 2; i++) { const LightProg& p = cfg.l[i]; char b[80];
-    snprintf(b, sizeof b, "L %d %d %d %u %u %d %d|%s\n", i, p.en, p.days, p.on, p.off, p.level, p.ramp, p.name); t += b; }
+  for (int i = 0; i < 3; i++) { const WaterProg& p = cfg.w[i]; char b[128];
+    snprintf(b, sizeof b, "W %d %d %d %d %d %lu %ld %u %u %u %u %d %u %u %d|%s\n", i, p.en, p.mode, p.days, p.interval, (unsigned long)p.dur, (long)p.anchor,
+             p.starts[0], p.starts[1], p.starts[2], p.starts[3], p.durUnit, p.every, p.until, p.everyUnit, p.name); t += b; }   // new fields go last so older towers still read the line
+  for (int i = 0; i < 2; i++) { const LightProg& p = cfg.l[i]; char b[112];
+    snprintf(b, sizeof b, "L %d %d %d %u %u %d %d %d %u %d %u %d|%s\n", i, p.en, p.days, p.on, p.off, p.level, p.ramp,
+             p.useFor, p.onFor, p.forUnit, p.every, p.everyUnit, p.name); t += b; }
   return t;
 }
 String peerIp(const String& host) { for (int i = 0; i < peerN; i++) if (peers[i].host == host) return peers[i].ip; return ""; }
@@ -423,16 +508,19 @@ void syncFollow() {
       int bar = line.indexOf('|'); if (bar < 0) continue;
       String nm = line.substring(bar + 1); line = line.substring(0, bar);
       if (part == 0 && line[0] == 'W') {
-        int i, en, mode, days, iv, dur; long anchor; unsigned s0, s1, s2, s3;
-        if (sscanf(line.c_str(), "W %d %d %d %d %d %d %ld %u %u %u %u", &i, &en, &mode, &days, &iv, &dur, &anchor, &s0, &s1, &s2, &s3) == 11 && i >= 0 && i < 3) {
-          WaterProg& p = cfg.w[i]; p.en = en; p.mode = mode; p.days = days; p.interval = iv; p.dur = dur; p.anchor = anchor;
+        int i, en, mode, days, iv, du = U_SEC, evu = U_HOUR; unsigned long dur; long anchor; unsigned s0, s1, s2, s3, ev = 0, until = NO_START;
+        if (sscanf(line.c_str(), "W %d %d %d %d %d %lu %ld %u %u %u %u %d %u %u %d", &i, &en, &mode, &days, &iv, &dur, &anchor, &s0, &s1, &s2, &s3, &du, &ev, &until, &evu) >= 11 && i >= 0 && i < 3) {
+          WaterProg& p = cfg.w[i]; p.en = en; p.mode = mode; p.days = days; p.interval = iv; p.dur = dur; p.durUnit = du >= 0 && du <= 2 ? du : U_SEC; p.anchor = anchor;
+          p.every = ev <= 1440 ? ev : 0; p.until = until; p.everyUnit = evu == U_MIN ? U_MIN : U_HOUR;
           p.starts[0] = s0; p.starts[1] = s1; p.starts[2] = s2; p.starts[3] = s3; strncpy(p.name, nm.c_str(), 19); p.name[19] = 0; changed = true;
         }
       }
       if (part == 1 && line[0] == 'L') {
-        int i, en, days, lvl, ramp; unsigned on, off;
-        if (sscanf(line.c_str(), "L %d %d %d %u %u %d %d", &i, &en, &days, &on, &off, &lvl, &ramp) == 7 && i >= 0 && i < 2) {
+        int i, en, days, lvl, ramp, use = 0, fu = U_HOUR, evu = U_HOUR; unsigned on, off, onFor = 720, ev = 0;
+        if (sscanf(line.c_str(), "L %d %d %d %u %u %d %d %d %u %d %u %d", &i, &en, &days, &on, &off, &lvl, &ramp, &use, &onFor, &fu, &ev, &evu) >= 7 && i >= 0 && i < 2) {
           LightProg& p = cfg.l[i]; p.en = en; p.days = days; p.on = on; p.off = off; p.level = lvl; p.ramp = ramp;
+          p.useFor = use ? 1 : 0; p.onFor = onFor >= 1 && onFor <= 1440 ? onFor : 720; p.forUnit = fu == U_MIN ? U_MIN : U_HOUR;
+          p.every = ev <= 1440 ? ev : 0; p.everyUnit = evu == U_MIN ? U_MIN : U_HOUR;
           strncpy(p.name, nm.c_str(), 19); p.name[19] = 0; changed = true;
         }
       }
@@ -488,7 +576,7 @@ void setupWeb() {
   server.on("/api/state", sendState);
   server.on("/api/config", []() { sendJ(configJson()); });
   server.on("/api/save", HTTP_POST, handleSave);
-  server.on("/api/pump", []() { pumpStart(server.arg("s").toInt(), "Hand watering"); sendState(); });
+  server.on("/api/pump", []() { long s = server.arg("s").toInt(); if (s > 0) pumpStart((uint32_t)s, "Hand watering"); sendState(); });
   server.on("/api/stop", []() { pumpStop(true); sendState(); });
   server.on("/api/light", []() {                     // manual control: ?mode=schedule | ?mode=manual[&v=0..100] | ?v=0..100 (manual)
     if (server.arg("mode") == "schedule") setManual(false, -1);
