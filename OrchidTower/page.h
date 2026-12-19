@@ -155,11 +155,11 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
 <!-- ============ CARE ============ -->
 <section class="tab" id="t-care">
  <div class="card"><h2>Reservoir estimate</h2>
-  <div class="hint">The tower recirculates, so most water drips back. The estimate subtracts the share the moss, roots and leca keep each shower, plus daily evaporation. Tap "I refilled it" whenever you top up.</div>
+  <div class="hint">The tower recirculates, so pumping uses no water by itself. The estimate counts only evaporation: one rate while the pump is idle and one while it runs. Tap "I refilled it" whenever you top up.</div>
   <div class="row"><div><label>Tank size (mL)</label><input type="number" id="c-tank"></div>
    <div><label>Pump flow (mL/min)</label><input type="number" id="c-flow"></div></div>
-  <div class="row"><div><label>Kept per shower (%)</label><input type="number" id="c-kept"></div>
-   <div><label>Evaporation (mL/day)</label><input type="number" id="c-evap"></div>
+  <div class="row"><div><label>Evaporation when idle (mL/day)</label><input type="number" id="c-evap"></div>
+   <div><label>Evaporation while running (mL/hour)</label><input type="number" id="c-evapRun"></div>
    <div><label>Warn below (%)</label><input type="number" id="c-low"></div></div>
   <div class="row" style="margin-top:10px"><input type="number" id="setMl" placeholder="mL in tank now"><button onclick="setLevel()">Set level</button></div>
   <div class="hint">Below the warning level, scheduled showers pause so the pump never runs dry.</div></div>
@@ -391,7 +391,7 @@ let WED=[],LED=[];
 function render(c){CFG=c;
  const w=$('wprogs');w.innerHTML='';WED=c.w.map((p,i)=>{const e=waterEditor(p,i);w.appendChild(e);return e;});
  const l=$('lprogs');l.innerHTML='';LED=c.l.slice(0,1).map((p,i)=>{const e=lightEditor(p,i);l.appendChild(e);return e;});
- ['tank','flow','kept','evap','low','fertDays','flush'].forEach(k=>$('c-'+k).value=c[k]);
+ ['tank','flow','evap','evapRun','low','fertDays','flush'].forEach(k=>$('c-'+k).value=c[k]);
  $('c-fertEn').checked=!!c.fertEn;$('c-tz').value=c.tz;$('ssid').value=c.ssid||'';window._ssid0=c.ssid||'';$('pass').value='';$('pass').placeholder=c.passSaved?'saved - leave blank to keep':'';
  $('fwv').textContent=c.fw?'version '+c.fw:'';$('apn').textContent=c.ap||'';
  $('fwStatus').textContent=c.fwMsg||'New versions are published automatically; the tower checks once a day.';$('fwGo').style.display=c.fwAvail?'':'none';
@@ -411,7 +411,7 @@ function delWater(i){const n=CFG.w[i].name||('Program '+(i+1));if(!confirm('Dele
 function delLight(){if(!confirm('Delete the light schedule? The lights stop following any times until you set a new one.'))return;
  saveRaw({l0en:0,l0name:'Lights',l0days:127,l0on:'07:00',l0off:'19:00',l0lvl:80,l0ramp:30},'Light schedule deleted');}
 async function saveAll(){const o={};WED.forEach(e=>Object.assign(o,e.collect()));LED.forEach(e=>Object.assign(o,e.collect()));
- ['tank','flow','kept','evap','low','fertDays','flush'].forEach(k=>o[k]=$('c-'+k).value);o.fertEn=$('c-fertEn').checked?1:0;o.tz=$('c-tz').value;
+ ['tank','flow','evap','evapRun','low','fertDays','flush'].forEach(k=>o[k]=$('c-'+k).value);o.fertEn=$('c-fertEn').checked?1:0;o.tz=$('c-tz').value;
  try{const r=await fetch(BASE+'/api/save',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o)});
   render(await r.json());mark(true);toast('Saved');refresh();}catch(e){mark(false);toast('Could not save');}}
 async function scanNets(){toast('Looking for networks...');try{const l=await (await fetch(BASE+'/api/scan')).json();
