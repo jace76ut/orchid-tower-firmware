@@ -7,7 +7,8 @@
     up to 4 start times or a repeat (every N minutes / hours, until a set time), run length in seconds, minutes or hours.
   * Light schedule: one master schedule for all light rings - on time, off time or "on for" minutes / hours,
     optional repeat every N minutes / hours, days, brightness, instant or dawn/dusk fade.
-  * Water-remaining estimate: pump run time x flow x "kept" % + daily evaporation.
+  * Water-remaining estimate: evaporation only (the tower recirculates, so pumping uses no water by itself):
+    one rate while the pump is idle (mL/day) and one while it runs (mL/hour).
   * Fertilizer reminders with a periodic flush / fresh-water reminder.
   * One-tap updates: every push to github.com/jace76ut/orchid-tower-firmware is built by GitHub and published
     as a release; Setup -> Firmware -> "Check for updates" / "Update now" downloads and installs it.
@@ -45,6 +46,7 @@ const char* FW_REPO = "jace76ut/orchid-tower-firmware";     // where finished bu
 // ------------------------------------------------------------------ pins & limits
 const int PUMP_PIN = 4, LIGHT_PIN = 5, RGB_PIN = 48;
 const int LIGHT_FREQ = 1000, LIGHT_BITS = 10;          // 1 kHz, 0..1023 for smooth fades
+const uint16_t EVAP_RUN_DEFAULT = 60;                 // mL/hour while running, until set on the Care tab
 const uint32_t PUMP_MAX_S = 4000000UL;                 // timer limit only (~46 days); the operator sets the run length
 String apSsid;                                         // "OrchidTower-XXXX" (last 4 of this board's MAC)
 String apPass = "orchid1234";                          // tower network + Arduino IDE upload password (changeable on Setup)
@@ -67,7 +69,7 @@ struct Config {
   LightProg l[2];
   uint32_t tankMl, flowMlMin;
   uint16_t evapMlDay;
-  uint8_t keptPct, lowPct;
+  uint8_t keptPct, lowPct;        // keptPct no longer used (estimate is evaporation only); kept so saved settings still load
   uint8_t fertEn, fertDays, flushEvery;
   char tz[48];
 };
@@ -97,6 +99,7 @@ String fmtDur(uint32_t s) {                        // 45 s, 20 min, 1 h 30 min
 const int PUMP_FREQ = 1000, PUMP_BITS = 10;
 uint8_t pumpPct = 100;          // power used by schedules and hand watering (Care tab)
 uint8_t pumpRunPct = 100;       // power of the current run (test runs can differ)
+uint16_t evapRunMlH = EVAP_RUN_DEFAULT;   // evaporation while the pump runs, mL per hour (own flash key "evapRunH")
 uint16_t towerH10 = 0;          // height from the pump to the top of the cap, tenths of an inch (0 = not set)
 struct CalPt { uint8_t p; uint16_t h10; };          // measured: at p % the water rose h10/10 inches
 CalPt cal[11]; uint8_t calN = 0;
@@ -223,20 +226,24 @@ void pumpDuty(uint8_t pct) {
   ledcWrite(1, d);
 #endif
 }
+// evaporation since lastEvapMs at the rate that applies right now (running or idle), mL
+float evapRatePerS() { return pumpOn ? evapRunMlH / 3600.0f : cfg.evapMlDay / 86400.0f; }
+float pendingEvapMl() { return evapRatePerS() * ((uint32_t)(millis() - lastEvapMs) / 1000.0f); }
+void applyEvap() { tank.ml -= pendingEvapMl(); if (tank.ml < 0) tank.ml = 0; lastEvapMs = millis(); }
 void pumpStartP(uint32_t sec, const String& why, uint8_t pct) {   // pct 0 = the tower's pump power setting
   if (sec == 0) return; if (sec > PUMP_MAX_S) sec = PUMP_MAX_S;
   if (pumpOn) return;
   pumpRunPct = pct ? pct : pumpPct;
+  applyEvap();                                           // close out idle evaporation, then count at the running rate
   pumpOn = true; pumpStartMs = millis(); pumpDurMs = sec * 1000UL; pumpWhy = why;
   softStarting = pumpRunPct < 100; pumpDuty(100);        // soft start: 1 s at full power to get the water moving, then settle
   addLog("Water: " + why + " (" + fmtDur(sec) + ")");
 }
-float runUseMl(float ranS) { return cfg.flowMlMin * pumpRunPct / 100.0f * ranS / 60.0f * cfg.keptPct / 100.0f; }   // water kept by the tower during a run
 void pumpStop(bool early) {
   if (!pumpOn) return;
   float ran = (millis() - pumpStartMs) / 1000.0f;
+  applyEvap();                                           // close out evaporation at the running rate
   pumpDuty(0); pumpOn = false; softStarting = false;
-  tank.ml -= runUseMl(ran); if (tank.ml < 0) tank.ml = 0;
   saveTank(); if (early) addLog("Water stopped after " + fmtDur((uint32_t)ran));
 }
 void setManual(bool m, int lvl) {
@@ -249,12 +256,13 @@ void loadPumpCfg() {
   manualMode = prefs.getUChar("lman", 0) == 1; manualLevel = prefs.getUChar("llvl", 100); if (manualLevel > 100) manualLevel = 100;
   pumpPct = 100;   // speed control removed: this brushless pump ignores PWM, so always run full power
   towerH10 = prefs.getUShort("towerH10", 0);
+  evapRunMlH = prefs.getUShort("evapRunH", EVAP_RUN_DEFAULT);
   calN = 0; if (prefs.getBytesLength("cal") == sizeof(cal)) { prefs.getBytes("cal", cal, sizeof(cal)); calN = prefs.getUChar("calN", 0); if (calN > 11) calN = 0; }
 }
 void saveCal() { prefs.putBytes("cal", cal, sizeof(cal)); prefs.putUChar("calN", calN); }
 void pumpStart(uint32_t sec, const String& why) { pumpStartP(sec, why, 0); }
 float tankNowMl() {                               // estimate right now, counting the run in progress
-  float ml = tank.ml; if (pumpOn) ml -= runUseMl((millis() - pumpStartMs) / 1000.0f); return ml < 0 ? 0 : ml;
+  float ml = tank.ml - pendingEvapMl(); return ml < 0 ? 0 : ml;
 }
 float tankPct() { return cfg.tankMl ? 100.0f * tankNowMl() / cfg.tankMl : 0; }
 
@@ -346,14 +354,15 @@ time_t nextWater(String& name, uint32_t& dur) {
   }
   return best;
 }
-float dailyUseMl() {
-  float use = cfg.evapMlDay;
+float dailyUseMl() {                             // average evaporation per day: idle rate for idle hours, running rate for pump hours
+  float runH = 0;
   for (auto& p : cfg.w) {
     if (!p.en) continue; int n = startsPerDay(p);
     float perDay = p.mode == 0 ? __builtin_popcount(p.days) / 7.0f : 1.0f / (p.interval ? p.interval : 1);
-    use += n * perDay * p.dur / 60.0f * cfg.flowMlMin * pumpPct / 100.0f * cfg.keptPct / 100.0f;
+    runH += n * perDay * p.dur / 3600.0f;
   }
-  return use;
+  if (runH > 24) runH = 24;
+  return cfg.evapMlDay * (24 - runH) / 24.0f + evapRunMlH * runH;
 }
 
 // ------------------------------------------------------------------ JSON
@@ -371,7 +380,7 @@ String configJson() {
     const LightProg& p = cfg.l[i]; if (i) j += ",";
     j += "{\"en\":" + String(p.en) + ",\"days\":" + p.days + ",\"on\":\"" + hm(p.on) + "\",\"off\":\"" + hm(p.off) + "\",\"lvl\":" + p.level + ",\"ramp\":" + p.ramp + ",\"use\":" + p.useFor + ",\"for\":" + p.onFor + ",\"fu\":" + p.forUnit + ",\"ev\":" + p.every + ",\"evu\":" + p.everyUnit + ",\"name\":" + jstr(p.name) + "}";
   }
-  j += "],\"tank\":" + String(cfg.tankMl) + ",\"flow\":" + cfg.flowMlMin + ",\"evap\":" + cfg.evapMlDay + ",\"kept\":" + cfg.keptPct + ",\"low\":" + cfg.lowPct;
+  j += "],\"tank\":" + String(cfg.tankMl) + ",\"flow\":" + cfg.flowMlMin + ",\"evap\":" + cfg.evapMlDay + ",\"evapRun\":" + evapRunMlH + ",\"low\":" + cfg.lowPct;
   j += ",\"fertEn\":" + String(cfg.fertEn) + ",\"fertDays\":" + cfg.fertDays + ",\"flush\":" + cfg.flushEvery + ",\"tz\":" + jstr(cfg.tz);
   j += ",\"ssid\":" + jstr(prefs.getString("ssid", "").c_str());
   j += ",\"passSaved\":" + String(prefs.getString("pass", "").length() ? 1 : 0);
@@ -451,7 +460,8 @@ void handleSave() {
   if (lightSaved) { previewLevel = -1; setManual(false, -1); }      // saving the schedule ends the preview; the lights follow it now
   if (server.hasArg("tank")) {
     cfg.tankMl = constrain(server.arg("tank").toInt(), 100, 100000); cfg.flowMlMin = constrain(server.arg("flow").toInt(), 50, 20000);
-    cfg.evapMlDay = constrain(server.arg("evap").toInt(), 0, 5000); cfg.keptPct = constrain(server.arg("kept").toInt(), 0, 100);
+    cfg.evapMlDay = constrain(server.arg("evap").toInt(), 0, 5000);
+    if (server.hasArg("evapRun")) { evapRunMlH = constrain(server.arg("evapRun").toInt(), 0, 5000); prefs.putUShort("evapRunH", evapRunMlH); }
     cfg.lowPct = constrain(server.arg("low").toInt(), 0, 90);
     if (tank.ml > cfg.tankMl) tank.ml = cfg.tankMl;
   }
@@ -753,10 +763,7 @@ void loop() {
   if (pumpOn && ms - pumpStartMs >= pumpDurMs) pumpStop(false);
   if (timeValid()) everyMinute();
 
-  if (ms - lastEvapMs >= 60000) {                                   // evaporation, once a minute
-    tank.ml -= cfg.evapMlDay * ((ms - lastEvapMs) / 1000.0f) / 86400.0f; if (tank.ml < 0) tank.ml = 0;
-    lastEvapMs = ms;
-  }
+  if (ms - lastEvapMs >= 60000) applyEvap();                        // evaporation, once a minute (idle or running rate)
   if (ms - lastSaveMs >= 15UL * 60 * 1000) saveTank();
 
   if (previewLevel >= 0 && (int32_t)(ms - previewUntilMs) >= 0) previewLevel = -1;
