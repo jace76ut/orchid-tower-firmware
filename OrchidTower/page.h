@@ -118,7 +118,9 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
     <div class="row" style="margin-top:8px"><button onclick="refill()">I refilled it</button></div></div></div></div>
  <div class="card"><h2>Rain <small id="pumpSub"></small></h2>
   <div class="muted" id="nextWater">&ndash;</div>
-  <div class="row" style="margin-top:10px"><button class="primary" onclick="water(10)">Mist 10 s</button><button class="primary" onclick="water(20)">Shower 20 s</button><button onclick="water(40)">Soak 40 s</button><button class="ghost" onclick="api('/api/stop')">Stop</button></div></div>
+  <div class="row" style="margin-top:10px"><button class="primary" onclick="water(10)">Mist 10 s</button><button class="primary" onclick="water(20)">Shower 20 s</button><button onclick="water(40)">Soak 40 s</button><button class="ghost" onclick="api('/api/stop')">Stop</button></div>
+  <label>Run now for</label><div class="row"><input type="number" id="manDur" min="1" value="15"><select id="manU"><option value="1">seconds</option><option value="60" selected>minutes</option><option value="3600">hours</option></select><button class="primary" onclick="waterFor()">Run</button></div>
+  <div class="hint">Runs once for as long as you set, with no time limit. Keep an eye on the reservoir estimate; Stop ends it early.</div></div>
  <div class="card"><h2>Canopy light <small id="lightSub"></small></h2>
   <div class="glow"><div class="bulb" id="bulb"></div><div style="flex:1"><div class="big" id="lightPct">&ndash;</div><div class="muted" id="lightMode"></div></div></div>
   <div class="seg" style="margin-top:12px"><button id="lmS" onclick="setLightMode('schedule')">Schedule</button><button id="lmM" onclick="setLightMode('manual')">Manual</button></div>
@@ -244,7 +246,8 @@ function mark(ok){const b=LASTBTN;if(!b)return;LASTBTN=null;clearTimeout(b._t);b
  b._t=setTimeout(()=>b.classList.remove('done','fail'),1600);}
 async function api(u,body){const quiet=u==='/api/state';try{const r=await fetch(BASE+u,body?{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body}:{});
  const j=await r.json();if(j&&j.tv!==undefined)show(j);if(!quiet)mark(r.ok);return j;}catch(e){if(!quiet){mark(false);toast('Tower not reachable');}}}
-function water(s){api('/api/pump?s='+s);toast('Rain for '+fmtDur(s));}
+function water(s){if(ST&&ST.pump)return toast('Already raining - tap Stop first');api('/api/pump?s='+s);toast('Rain for '+fmtDur(s));}
+function waterFor(){const n=Math.round(+$('manDur').value||0);if(n<1)return toast('Enter how long to run');water(n*(+$('manU').value));}
 function fmtDur(s){s=Math.round(+s||0);if(s<60)return s+' s';if(s<3600)return Math.floor(s/60)+' min'+(s%60?' '+(s%60)+' s':'');const m=Math.floor(s%3600/60);return Math.floor(s/3600)+' h'+(m?' '+m+' min':'');}
 const USEC=[1,60,3600];
 function unitSel(cls,opts,val){return '<select class="'+cls+'">'+opts.map(o=>'<option value="'+o[0]+'"'+(o[0]==val?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>';}
@@ -282,7 +285,9 @@ function dayChips(mask,cb){const w=document.createElement('div');w.className='da
 function el(h){const t=document.createElement('template');t.innerHTML=h.trim();return t.content.firstChild;}
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 
-function show(s){ST=s;
+let PAGEFW='';
+function show(s){if(!BASE&&s.fw){if(!PAGEFW)PAGEFW=s.fw;else if(s.fw!==PAGEFW){location.reload();return;}}   // this tower got new firmware: load its new page
+ ST=s;
  $('clock').textContent=(TOWERS.length>1&&s.name?s.name+' \u00b7 ':'')+(s.tv?s.clock:'clock not set - Setup tab');
  const pct=Math.max(0,Math.min(100,s.pct));$('wfill').style.height=pct+'%';
  $('tankPct').textContent=Math.round(pct)+'%';$('tankMl').textContent=s.ml+' mL in the reservoir';

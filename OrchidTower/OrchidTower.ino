@@ -386,7 +386,7 @@ String configJson() {
 }
 String stateJson() {
   time_t now = time(nullptr); bool tv = timeValid();
-  String j = "{\"name\":" + jstr(towerName.c_str()) + ",\"host\":" + jstr(hostId.c_str()) + ",\"tv\":" + String(tv ? 1 : 0) + ",\"now\":" + String((uint32_t)now);
+  String j = "{\"name\":" + jstr(towerName.c_str()) + ",\"host\":" + jstr(hostId.c_str()) + ",\"tv\":" + String(tv ? 1 : 0) + ",\"now\":" + String((uint32_t)now) + ",\"fw\":" + jstr(FW_VERSION);
   if (tv) { tm t = localNow(); char b[40]; strftime(b, 40, "%a %b %d  %H:%M", &t); j += ",\"clock\":\"" + String(b) + "\""; }
   uint32_t ranMs = (uint32_t)(millis() - pumpStartMs);
   uint32_t left = pumpOn ? (pumpDurMs - (ranMs < pumpDurMs ? ranMs : pumpDurMs)) / 1000 + 1 : 0;
@@ -410,7 +410,7 @@ String stateJson() {
 }
 
 // ------------------------------------------------------------------ web handlers
-void sendJ(const String& s) { server.sendHeader("Access-Control-Allow-Origin", "*"); server.send(200, "application/json", s); }
+void sendJ(const String& s) { server.sendHeader("Access-Control-Allow-Origin", "*"); server.sendHeader("Cache-Control", "no-store"); server.send(200, "application/json", s); }
 void sendState() { sendJ(stateJson()); }
 void handleSave() {
   tm today = localNow(); int32_t dn = timeValid() ? dayNum(today) : 0;
@@ -572,7 +572,10 @@ void fwRunUpdate() {                       // called from loop(): downloads, ins
 }
 
 void setupWeb() {
-  server.on("/", []() { server.send_P(200, "text/html", PAGE); });
+  server.on("/", []() {                             // never cached, so the phone always shows the page that matches this firmware
+    server.sendHeader("Cache-Control", "no-store, no-cache, must-revalidate"); server.sendHeader("Pragma", "no-cache");
+    server.send_P(200, "text/html", PAGE);
+  });
   server.on("/api/state", sendState);
   server.on("/api/config", []() { sendJ(configJson()); });
   server.on("/api/save", HTTP_POST, handleSave);
@@ -624,7 +627,7 @@ void setupWeb() {
   });
   server.on("/api/fwcheck", []() { fwCheck(); sendJ(configJson()); });
   server.on("/api/fwupdate", HTTP_POST, []() {
-    if (!fwUrl.length() && !fwCheck()) { sendJ("{\"ok\":0}"); return; }
+    if (!fwCheck() && !fwUrl.length()) { sendJ("{\"ok\":0}"); return; }      // always look up the newest build first
     fwPendingUrl = fwUrl; fwMsg = "Downloading " + fwLatest + "..."; sendJ("{\"ok\":1}");
   });
   server.on("/api/appass", HTTP_POST, []() {
