@@ -1,8 +1,11 @@
 name: Check firmware compiles
 
-# Compile-only check for pull requests. It never publishes a release, so nothing reaches the towers
-# until a change is merged to main (build.yml publishes that).
+# Compile-only check for branches and pull requests. It never publishes a release, so nothing reaches the
+# towers until a change is merged to main (build.yml publishes that).
 on:
+  push:
+    branches-ignore: [main]
+    paths: ['OrchidTower/**', '.github/workflows/**']
   pull_request:
     paths: ['OrchidTower/**', '.github/workflows/**']
   workflow_dispatch:
