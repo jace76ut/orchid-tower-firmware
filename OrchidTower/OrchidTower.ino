@@ -46,7 +46,7 @@ const char* FW_REPO = "jace76ut/orchid-tower-firmware";     // where finished bu
 // ------------------------------------------------------------------ pins & limits
 const int PUMP_PIN = 4, LIGHT_PIN = 5, RGB_PIN = 48;
 const int LIGHT_FREQ = 1000, LIGHT_BITS = 10;          // 1 kHz, 0..1023 for smooth fades
-const uint16_t EVAP_RUN_DEFAULT = 60;                 // mL/hour while running, until set on the Care tab
+const uint16_t EVAP_RUN_DEFAULT = 40;                 // mL/hour while running, until set on the Care tab
 const uint32_t PUMP_MAX_S = 4000000UL;                 // timer limit only (~46 days); the operator sets the run length
 String apSsid;                                         // "OrchidTower-XXXX" (last 4 of this board's MAC)
 String apPass = "orchid1234";                          // tower network + Arduino IDE upload password (changeable on Setup)
