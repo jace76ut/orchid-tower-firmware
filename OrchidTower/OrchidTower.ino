@@ -334,8 +334,9 @@ void everyMinute() {
   for (auto& p : cfg.w) {
     if (!p.en || !waterDay(p, t)) continue;
     if (startsAt(p, m)) {
-      if (tankPct() < cfg.lowPct) addLog(String("Skipped ") + p.name + ": water low");
-      else pumpStart(p.dur, p.name);
+      // The water level is only an estimate, so a low reading never stops a scheduled run; it only warns.
+      if (tankPct() < cfg.lowPct) addLog(String(p.name) + ": water estimate low, running anyway");
+      pumpStart(p.dur, p.name);
     }
   }
 }

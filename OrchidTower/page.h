@@ -162,7 +162,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
    <div><label>Evaporation while running (mL/hour)</label><input type="number" id="c-evapRun"></div>
    <div><label>Warn below (%)</label><input type="number" id="c-low"></div></div>
   <div class="row" style="margin-top:10px"><input type="number" id="setMl" placeholder="mL in tank now"><button onclick="setLevel()">Set level</button></div>
-  <div class="hint">Below the warning level, scheduled showers pause so the pump never runs dry.</div></div>
+  <div class="hint">Below the warning level the tower warns you, but scheduled showers still run because the level is only an estimate.</div></div>
  <div class="card"><h2>Feeding rhythm</h2>
   <div class="row"><label class="switch"><input type="checkbox" id="c-fertEn"><i></i></label><span>Fertilizer reminders</span></div>
   <div class="row"><div><label>Feed every (days)</label><input type="number" id="c-fertDays"></div>
@@ -311,7 +311,7 @@ function show(s){if(!BASE&&s.fw){if(!PAGEFW)PAGEFW=s.fw;else if(s.fw!==PAGEFW){l
  $('fertText').innerHTML=ft;$('fedBtn').textContent=s.flushNext?'Flushed today':'Fed today';
  $('fertSub').innerHTML=due?'<span class="pill warn">due</span>':'';
  // banners
- let b='';if(CFG&&s.pct<CFG.low)b+='<div class="banner">The reservoir is low &mdash; scheduled rain is paused until you refill.</div>';
+ let b='';if(CFG&&s.pct<CFG.low)b+='<div class="banner">The water estimate is low &mdash; check the reservoir. Scheduled rain keeps running.</div>';
  if(due&&s.lastFed)b+='<div class="banner">'+(s.flushNext?'Time for a fresh-water flush: empty the reservoir, refill with plain water.':'Feeding day: a quarter-strength orchid fertilizer in the reservoir.')+'</div>';
  if(s.fwBusy)b+='<div class="banner">Installing a firmware update &mdash; the tower restarts in about a minute.</div>';
  else if(s.fwAvail)b+='<div class="banner">Firmware '+esc(s.fwLatest)+' is available. <button onclick="fwUpdate()">Update now</button></div>';
