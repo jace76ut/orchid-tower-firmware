@@ -18,6 +18,8 @@
     schedule or follow another tower's (copied every 5 min, kept if that tower goes offline).
   Wiring (controller box v3.x):
     GPIO 4  -> pump switch PWM      GPIO 5 -> light switch PWM      GPIO 48 -> on-board RGB LED
+  * Journal: every entry is also saved to the board's storage area (/log/YYYY-MM.txt, one "time<TAB>text" line each),
+    with no limit, so the history survives restarts, updates and power cuts. Nothing is deleted automatically.
   Settings are kept in flash, so they survive power cuts.  Tools settings in Arduino IDE:
     Board: ESP32S3 Dev Module, USB CDC On Boot: Enabled, Flash Size: 16MB, PSRAM: OPI PSRAM
 */
@@ -32,6 +34,11 @@
 #include <Preferences.h>
 #include <time.h>
 #include <sys/time.h>
+#include <LittleFS.h>
+#include <esp_partition.h>
+#include <esp_system.h>
+#include <vector>
+#include <algorithm>
 #include "page.h"
 
 // Version: set automatically by the GitHub build (YYYY.MM.DD.N); "dev" for builds made in Arduino IDE.
@@ -128,13 +135,73 @@ struct Peer { String name, host, ip; };
 Peer peers[10]; int peerN = 0;
 uint32_t lastScanMs = 0, lastSyncMs = 0; String syncStatus = "";
 
-struct LogE { uint32_t t; char m[48]; };
+// ---- journal. The last 24 entries stay in memory (shown if the storage area can't be used); every entry is also appended
+// to the storage area, one file per month, so nothing is lost on a restart, an update or a power cut. Firmware updates only
+// replace the program area, never the storage area. Nothing is ever deleted automatically.
+struct LogE { uint32_t t; char m[64]; };
 LogE logBuf[24]; int logN = 0, logHead = 0;
-void addLog(const String& m) {
+bool logFs = false;                 // storage area mounted
+String logFsMsg = "";               // shown on the Journal card when something is wrong with the storage area
+uint32_t logSeq = 0;                // entries made since start (the page reloads the journal when it changes)
+float logUsedPct = 0; uint32_t lastLogInfoMs = 0;
+const int LOG_PEND = 48;            // entries made before the clock is set are held here, then saved with their real time
+struct PendE { uint32_t ms; String m; };
+PendE logPend[LOG_PEND]; int logPendN = 0; uint16_t logPendLost = 0;
+bool timeValid();
+int localOffMin(uint32_t t);
+bool logWrite(uint32_t t, const String& m) {          // append one line to that month's file
+  if (!logFs) return false;
+  time_t tt = t; tm lt; localtime_r(&tt, &lt);
+  char path[24]; snprintf(path, sizeof path, "/log/%04d-%02d.txt", lt.tm_year + 1900, lt.tm_mon + 1);
+  File f = LittleFS.open(path, FILE_APPEND);
+  if (!f) { logFsMsg = "Couldn't write to the journal storage. New entries are only kept until the next restart."; return false; }
+  size_t n = f.printf("%lu\t%s\n", (unsigned long)t, m.c_str()); f.close();
+  if (!n) { logFsMsg = "The journal storage is full. New entries are only kept until the next restart; nothing was deleted."; return false; }
+  return true;
+}
+void addLog(const String& m0) {
+  String m = m0; m.replace('\t', ' '); m.replace('\n', ' '); m.replace('\r', ' '); if (m.length() > 120) m = m.substring(0, 120);
   logBuf[logHead].t = time(nullptr);
-  strncpy(logBuf[logHead].m, m.c_str(), 47); logBuf[logHead].m[47] = 0;
+  strncpy(logBuf[logHead].m, m.c_str(), 63); logBuf[logHead].m[63] = 0;
   logHead = (logHead + 1) % 24; if (logN < 24) logN++;
+  logSeq++;
   Serial.println(m);
+  if (timeValid()) logWrite(time(nullptr), m);
+  else if (logPendN < LOG_PEND) { logPend[logPendN].ms = millis(); logPend[logPendN].m = m; logPendN++; }
+  else logPendLost++;
+}
+void flushPendingLog() {                              // the clock is set now: save the held entries with their real times
+  uint32_t now = time(nullptr), ms = millis();
+  for (int i = 0; i < logPendN; i++) logWrite(now - (ms - logPend[i].ms) / 1000, logPend[i].m);
+  if (logPendLost) logWrite(now, String(logPendLost) + " more entries from before the clock was set were not kept");
+  logPendN = 0; logPendLost = 0; logSeq++;
+}
+void logInfo() { lastLogInfoMs = millis(); if (logFs && LittleFS.totalBytes()) logUsedPct = 100.0f * LittleFS.usedBytes() / LittleFS.totalBytes(); }
+void mountLog(Preferences& pr) {
+  // The storage area is set up (formatted) only the very first time, while it is still blank. If it ever fails to open
+  // after that, nothing is erased: the journal keeps entries in memory only and the page says so.
+  bool used = pr.getUChar("logfs", 0) == 1;
+  const char* labels[2] = { "ffat", "spiffs" };       // 16 MB scheme (3MB APP / 9.9MB FATFS) names it ffat; the default scheme spiffs
+  const char* label = nullptr;
+  for (auto l : labels) if (esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, l)) { label = l; break; }
+  if (!label) { logFsMsg = "This board has no storage area for the journal, so it is only kept until the next restart."; return; }
+  logFs = LittleFS.begin(!used, "/journal", 4, label);
+  if (!logFs) { logFsMsg = used ? "The saved journal couldn't be opened. Nothing was erased; new entries are only kept until the next restart."
+                                : "Couldn't set up the journal storage, so the journal is only kept until the next restart."; return; }
+  if (!used) pr.putUChar("logfs", 1);
+  if (!LittleFS.exists("/log")) LittleFS.mkdir("/log");
+  logInfo();
+}
+String bootReason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "the power was switched on or came back";
+    case ESP_RST_SW: return "a restart";
+    case ESP_RST_PANIC: return "a crash";
+    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return "a freeze (watchdog)";
+    case ESP_RST_BROWNOUT: return "a power dip";
+    case ESP_RST_EXT: return "the reset button";
+    default: return "a reset";
+  }
 }
 
 // ------------------------------------------------------------------ helpers
@@ -145,6 +212,11 @@ static int32_t daysFromCivil(int y, int m, int d) {
   return era * 146097 + doe - 719468;
 }
 int32_t dayNum(const tm& t) { return daysFromCivil(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday); }
+int localOffMin(uint32_t t) {                       // the tower's time zone offset at time t, in minutes (DST included)
+  time_t tt = t; tm l; localtime_r(&tt, &l);
+  int64_t loc = (int64_t)dayNum(l) * 86400 + l.tm_hour * 3600 + l.tm_min * 60 + l.tm_sec;
+  return (int)((loc - (int64_t)t) / 60);
+}
 tm localNow() { time_t n = time(nullptr); tm t; localtime_r(&n, &t); return t; }
 tm dayStart(int offset) {                       // local midnight, today + offset days
   tm t = localNow(); t.tm_mday += offset; t.tm_hour = 0; t.tm_min = 0; t.tm_sec = 0; t.tm_isdst = -1; mktime(&t); return t;
@@ -230,21 +302,22 @@ void pumpDuty(uint8_t pct) {
 float evapRatePerS() { return pumpOn ? evapRunMlH / 3600.0f : cfg.evapMlDay / 86400.0f; }
 float pendingEvapMl() { return evapRatePerS() * ((uint32_t)(millis() - lastEvapMs) / 1000.0f); }
 void applyEvap() { tank.ml -= pendingEvapMl(); if (tank.ml < 0) tank.ml = 0; lastEvapMs = millis(); }
-void pumpStartP(uint32_t sec, const String& why, uint8_t pct) {   // pct 0 = the tower's pump power setting
+void pumpStartP(uint32_t sec, const String& why, uint8_t pct, bool sched) {   // pct 0 = the tower's pump power setting
   if (sec == 0) return; if (sec > PUMP_MAX_S) sec = PUMP_MAX_S;
-  if (pumpOn) return;
+  if (pumpOn) { if (sched) addLog(why + " skipped: " + pumpWhy + " was still running"); return; }
   pumpRunPct = pct ? pct : pumpPct;
   applyEvap();                                           // close out idle evaporation, then count at the running rate
   pumpOn = true; pumpStartMs = millis(); pumpDurMs = sec * 1000UL; pumpWhy = why;
   softStarting = pumpRunPct < 100; pumpDuty(100);        // soft start: 1 s at full power to get the water moving, then settle
-  addLog("Water: " + why + " (" + fmtDur(sec) + ")");
+  addLog("Water: " + why + (sched ? ", scheduled (" : " (") + fmtDur(sec) + ")");
 }
 void pumpStop(bool early) {
   if (!pumpOn) return;
   float ran = (millis() - pumpStartMs) / 1000.0f;
   applyEvap();                                           // close out evaporation at the running rate
   pumpDuty(0); pumpOn = false; softStarting = false;
-  saveTank(); if (early) addLog("Water stopped after " + fmtDur((uint32_t)ran));
+  saveTank();
+  addLog(early ? "Water stopped early: " + pumpWhy + ", after " + fmtDur((uint32_t)ran) : "Water off: " + pumpWhy + " finished (" + fmtDur((uint32_t)(ran + 0.5f)) + ")");
 }
 void setManual(bool m, int lvl) {
   bool was = manualMode; manualMode = m; if (lvl >= 0) manualLevel = constrain(lvl, 0, 100);
@@ -260,7 +333,7 @@ void loadPumpCfg() {
   calN = 0; if (prefs.getBytesLength("cal") == sizeof(cal)) { prefs.getBytes("cal", cal, sizeof(cal)); calN = prefs.getUChar("calN", 0); if (calN > 11) calN = 0; }
 }
 void saveCal() { prefs.putBytes("cal", cal, sizeof(cal)); prefs.putUChar("calN", calN); }
-void pumpStart(uint32_t sec, const String& why) { pumpStartP(sec, why, 0); }
+void pumpStart(uint32_t sec, const String& why) { pumpStartP(sec, why, 0, false); }
 float tankNowMl() {                               // estimate right now, counting the run in progress
   float ml = tank.ml - pendingEvapMl(); return ml < 0 ? 0 : ml;
 }
@@ -336,7 +409,7 @@ void everyMinute() {
     if (startsAt(p, m)) {
       // The water level is only an estimate, so a low reading never stops a scheduled run; it only warns.
       if (tankPct() < cfg.lowPct) addLog(String(p.name) + ": water estimate low, running anyway");
-      pumpStart(p.dur, p.name);
+      pumpStartP(p.dur, p.name, 0, true);
     }
   }
 }
@@ -411,18 +484,63 @@ String stateJson() {
   j += ",\"fertIn\":" + String(fertIn) + ",\"flushNext\":" + String(flushNext ? 1 : 0) + ",\"lastFed\":" + tank.lastFed + ",\"lastRefill\":" + tank.lastRefill;
   j += ",\"fwAvail\":" + String(fwLatest.length() && fwLatest != FW_VERSION ? 1 : 0) + ",\"fwLatest\":" + jstr(fwLatest.c_str()) + ",\"fwBusy\":" + String(fwBusy || fwPendingUrl.length() ? 1 : 0) + ",\"fwMsg\":" + jstr(fwMsg.c_str());
   j += ",\"sta\":" + String(staOK ? 1 : 0) + ",\"ip\":\"" + (staOK ? WiFi.localIP().toString() : String("")) + "\"";
+  // journal: the page loads it from /api/log when logSeq changes; the short in-memory list is sent only without storage
+  j += ",\"jfs\":" + String(logFs ? 1 : 0) + ",\"logSeq\":" + logSeq + ",\"logPct\":" + String(logUsedPct, 1) + ",\"logMsg\":" + jstr(logFsMsg.c_str());
+  if (tv) j += ",\"off\":" + String(localOffMin(now));
   j += ",\"log\":[";
-  for (int i = 0; i < logN; i++) {
+  if (!logFs) for (int i = 0; i < logN; i++) {
     int idx = (logHead - 1 - i + 24) % 24; if (i) j += ",";
     j += "[" + String(logBuf[idx].t) + "," + jstr(logBuf[idx].m) + "]";
   }
   return j + "]}";
+}
+// months that have a journal file, newest first: {"fs":1,"pct":1.2,"msg":"","months":[["2026-12",12345],...]}
+void sendLogMonths() {
+  String j = "{\"fs\":" + String(logFs ? 1 : 0) + ",\"pct\":" + String(logUsedPct, 1) + ",\"msg\":" + jstr(logFsMsg.c_str()) + ",\"months\":[";
+  std::vector<std::pair<String, uint32_t>> mo;
+  if (logFs) {
+    File d = LittleFS.open("/log");
+    if (d && d.isDirectory()) for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+      String nm = f.name(); int sl = nm.lastIndexOf('/'); if (sl >= 0) nm = nm.substring(sl + 1);
+      if (nm.length() == 11 && nm.endsWith(".txt")) mo.push_back({ nm.substring(0, 7), (uint32_t)f.size() });
+      f.close();
+    }
+  }
+  std::sort(mo.begin(), mo.end(), [](const std::pair<String, uint32_t>& x, const std::pair<String, uint32_t>& y) { return x.first > y.first; });
+  for (size_t a = 0; a < mo.size(); a++) { if (a) j += ","; j += "[\"" + mo[a].first + "\"," + mo[a].second + "]"; }
+  sendJ(j + "]}");
+}
+// one month of the journal: {"m":"2026-12","e":[[utc seconds, tower time zone offset in minutes, "text"],...],"p":[...]}
+// "p" holds entries made since start that are waiting for the clock to be set. Sent in pieces so a long month stays light on memory.
+void sendLogMonth() {
+  String m = server.arg("m");
+  bool ok = m.length() == 7 && m[4] == '-'; for (int i = 0; i < 7 && ok; i++) if (i != 4 && !isdigit((unsigned char)m[i])) ok = false;
+  if (!ok) { server.send(400, "text/plain", "bad month"); return; }
+  server.sendHeader("Access-Control-Allow-Origin", "*"); server.sendHeader("Cache-Control", "no-store");
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN); server.send(200, "application/json", "");
+  String buf = "{\"m\":\"" + m + "\",\"e\":["; bool first = true;
+  String path = "/log/" + m + ".txt";
+  if (logFs && LittleFS.exists(path)) {
+    File f = LittleFS.open(path, FILE_READ);
+    while (f && f.available()) {
+      String line = f.readStringUntil('\n'); int tab = line.indexOf('\t'); if (tab < 1) continue;
+      uint32_t t = strtoul(line.c_str(), nullptr, 10); if (!t) continue;
+      if (!first) buf += ","; first = false;
+      buf += "[" + String(t) + "," + String(localOffMin(t)) + "," + jstr(line.c_str() + tab + 1) + "]";
+      if (buf.length() > 1400) { server.sendContent(buf); buf = ""; }
+    }
+    if (f) f.close();
+  }
+  buf += "],\"p\":[";
+  for (int i = 0; i < logPendN; i++) { if (i) buf += ","; buf += jstr(logPend[i].m.c_str()); }
+  server.sendContent(buf + "]}"); server.sendContent("");
 }
 
 // ------------------------------------------------------------------ web handlers
 void sendJ(const String& s) { server.sendHeader("Access-Control-Allow-Origin", "*"); server.sendHeader("Cache-Control", "no-store"); server.send(200, "application/json", s); }
 void sendState() { sendJ(stateJson()); }
 void handleSave() {
+  Config before = cfg; uint16_t evRunBefore = evapRunMlH;
   tm today = localNow(); int32_t dn = timeValid() ? dayNum(today) : 0;
   for (int i = 0; i < 3; i++) {
     String p = "w" + String(i); if (!server.hasArg(p + "en") || followW.length()) continue;
@@ -473,7 +591,14 @@ void handleSave() {
   if (server.hasArg("tz") && server.arg("tz").length() > 2 && server.arg("tz").length() < 47) {
     strcpy(cfg.tz, server.arg("tz").c_str()); setenv("TZ", cfg.tz, 1); tzset();
   }
-  saveCfg(); saveTank(); lastMinuteKey = -1; addLog("Settings saved");
+  saveCfg(); saveTank(); lastMinuteKey = -1;
+  String what; auto part = [&](const char* s) { if (what.length()) what += ", "; what += s; };
+  if (memcmp(before.w, cfg.w, sizeof cfg.w)) part("rain programs");
+  if (memcmp(&before.l[0], &cfg.l[0], sizeof cfg.l[0])) part("light schedule");
+  if (before.tankMl != cfg.tankMl || before.flowMlMin != cfg.flowMlMin || before.evapMlDay != cfg.evapMlDay || evRunBefore != evapRunMlH || before.lowPct != cfg.lowPct) part("reservoir");
+  if (before.fertEn != cfg.fertEn || before.fertDays != cfg.fertDays || before.flushEvery != cfg.flushEvery) part("feeding");
+  if (strcmp(before.tz, cfg.tz)) part("time zone");
+  addLog(what.length() ? "Settings saved: " + what : String("Settings saved (no changes)"));
   sendJ(configJson());
 }
 
@@ -503,7 +628,7 @@ void scanPeers() {
 void syncFollow() {
   lastSyncMs = millis();
   if (!followW.length() && !followL.length()) { syncStatus = ""; return; }
-  bool changed = false; String st;
+  bool changed = false; String st; Config before = cfg;
   const String* who[2] = { &followW, &followL };
   for (int part = 0; part < 2; part++) {
     const String& h = *who[part]; if (!h.length()) continue;
@@ -539,7 +664,13 @@ void syncFollow() {
     if (st.length()) st += "; ";
     st += String(part == 0 ? "rain" : "light") + " copied from " + peerName(h);
   }
-  if (changed) { saveCfg(); lastMinuteKey = -1; }
+  if (changed && memcmp(&before, &cfg, sizeof cfg)) {           // save and note it only when the copy actually changed something
+    saveCfg(); lastMinuteKey = -1;
+    String what;
+    if (memcmp(before.w, cfg.w, sizeof cfg.w)) what = "rain programs copied from " + peerName(followW);
+    if (memcmp(before.l, cfg.l, sizeof cfg.l)) { if (what.length()) what += ", "; what += "light schedule copied from " + peerName(followL); }
+    if (what.length()) { what[0] = toupper(what[0]); addLog(what); }
+  }
   syncStatus = st;
 }
 String towersJson() {
@@ -589,6 +720,8 @@ void setupWeb() {
   });
   server.on("/api/state", sendState);
   server.on("/api/config", []() { sendJ(configJson()); });
+  server.on("/api/logmonths", sendLogMonths);
+  server.on("/api/log", sendLogMonth);
   server.on("/api/save", HTTP_POST, handleSave);
   server.on("/api/pump", []() { long s = server.arg("s").toInt(); if (s > 0) pumpStart((uint32_t)s, "Hand watering"); sendState(); });
   server.on("/api/stop", []() { pumpStop(true); sendState(); });
@@ -644,13 +777,13 @@ void setupWeb() {
   server.on("/api/appass", HTTP_POST, []() {
     String p = server.arg("p");
     if (p.length() < 8 || p.length() > 63) { sendJ("{\"ok\":0}"); return; }
-    prefs.putString("appass", p); sendJ("{\"ok\":1}"); delay(500); ESP.restart();
+    prefs.putString("appass", p); addLog("Tower password changed, restarting"); sendJ("{\"ok\":1}"); delay(500); ESP.restart();
   });
   server.on("/api/test", []() {                       // troubleshooting: plain on/off, no schedules, no fades
     String dev = server.arg("dev"); bool on = server.arg("on") == "1";
     if (dev == "pump") {
       uint8_t p = server.hasArg("p") ? constrain(server.arg("p").toInt(), 10, 100) : 100;
-      if (on) { if (!pumpOn) pumpStartP(60, "Test", p); else { pumpRunPct = p; if (!softStarting) pumpDuty(p); } }
+      if (on) { if (!pumpOn) pumpStartP(60, "Test", p, false); else { pumpRunPct = p; if (!softStarting) pumpDuty(p); } }
       else pumpStop(true);
     }
     if (dev == "light") {
@@ -673,7 +806,7 @@ void setupWeb() {
       if (k >= 0) cal[k] = { p, h };
       for (int i = 0; i < calN; i++) for (int m = i + 1; m < calN; m++) if (cal[m].p < cal[i].p) { CalPt t = cal[i]; cal[i] = cal[m]; cal[m] = t; }
     }
-    saveCal(); sendJ(configJson());
+    saveCal(); addLog(server.arg("clear") == "1" ? "Pump height readings cleared" : "Pump height reading saved"); sendJ(configJson());
   });
   server.on("/api/scan", []() {                       // networks the tower can see (2.4 GHz only - that's all it can use)
     int n = WiFi.scanNetworks(); String j = "[";
@@ -685,7 +818,7 @@ void setupWeb() {
     if (!np.length() && ns == prefs.getString("ssid", "")) np = prefs.getString("pass", "");   // blank = keep the saved password
     prefs.putString("ssid", ns); prefs.putString("pass", np);
     if (prefs.getString("ssid", "") != server.arg("ssid")) { sendJ("{\"ok\":0}"); return; }   // flash write didn't stick
-    sendJ("{\"ok\":1}"); delay(500); ESP.restart();
+    addLog("Home Wi-Fi set to " + ns + ", restarting"); sendJ("{\"ok\":1}"); delay(500); ESP.restart();
   });
   server.on("/api/sched", []() { server.sendHeader("Access-Control-Allow-Origin", "*"); server.send(200, "text/plain", schedText()); });
   server.on("/api/towers", []() { if (server.hasArg("scan")) scanPeers(); sendJ(towersJson()); });
@@ -722,6 +855,10 @@ void setup() {
   prefs.begin("orchid", false);
   loadAll(); loadPumpCfg();
   setenv("TZ", cfg.tz, 1); tzset();
+  mountLog(prefs);
+  { String prevFw = prefs.getString("lastFw", "");
+    if (prevFw != FW_VERSION) { prefs.putString("lastFw", FW_VERSION); if (prevFw.length()) addLog("Firmware updated from " + prevFw + " to " + FW_VERSION); }
+    addLog("Started after " + bootReason() + " (firmware " + FW_VERSION + ")"); }
 
   WiFi.mode(WIFI_AP_STA);
   uint64_t efuse = ESP.getEfuseMac();                       // factory MAC, readable before Wi-Fi starts
@@ -747,7 +884,7 @@ void setup() {
   }
   setupWeb();
   ArduinoOTA.setHostname(hostId.c_str()); ArduinoOTA.setPassword(apPass.c_str());          // Arduino IDE network upload
-  ArduinoOTA.onStart([]() { pumpDuty(0); pumpOn = false; outputLight(0); setRGB(30, 0, 30); });
+  ArduinoOTA.onStart([]() { addLog("Arduino IDE update started"); pumpDuty(0); pumpOn = false; outputLight(0); setRGB(30, 0, 30); });
   ArduinoOTA.begin();
   addLog(staOK ? "Online: " + WiFi.localIP().toString() : String("Started (own network only)"));
   lastEvapMs = lastSaveMs = millis();
@@ -764,6 +901,8 @@ void loop() {
   if (pumpOn && ms - pumpStartMs >= pumpDurMs) pumpStop(false);
   if (timeValid()) everyMinute();
 
+  if (logPendN && timeValid()) flushPendingLog();
+  if (logFs && ms - lastLogInfoMs >= 3600000UL) logInfo();          // how full the journal storage is, once an hour
   if (ms - lastEvapMs >= 60000) applyEvap();                        // evaporation, once a minute (idle or running rate)
   if (ms - lastSaveMs >= 15UL * 60 * 1000) saveTank();
 
@@ -776,6 +915,21 @@ void loop() {
     float step = hand ? 100.0f : 2.0f;                              // by hand: jump; schedule: glide 2 % per 200 ms
     float next = fabsf(target - lightNow) <= step ? target : lightNow + (target > lightNow ? step : -step);
     if (next != lightNow) outputLight(next);
+    // journal: lights on / off and brightness changes. Schedule changes are noted right away; by-hand changes once the
+    // slider has been still for 3 s, so dragging it doesn't fill the journal. Previews while editing aren't noted.
+    static int16_t loggedLv = -1, seenLv = -1; static uint32_t seenMs = 0;
+    if (previewLevel < 0 && (manualMode || timeValid())) {
+      int16_t lv = target <= 0.5f ? 0 : manualMode ? manualLevel : cfg.l[0].level;
+      if (lv != seenLv) { seenLv = lv; seenMs = ms; }
+      if (lv != loggedLv && (!manualMode || ms - seenMs >= 3000)) {
+        String src = manualMode ? "manual" : "schedule";
+        if (loggedLv < 0) addLog(lv ? "Lights on at start (" + src + ", " + lv + "%)" : "Lights off at start (" + src + ")");
+        else if (!lv) addLog("Lights off (" + src + ")");
+        else if (!loggedLv) addLog("Lights on (" + src + ", " + lv + "%)");
+        else addLog("Lights at " + String(lv) + "% (" + src + ")");
+        loggedLv = lv;
+      }
+    }
   }
 
   if (staOK && (ms - lastScanMs >= 120000UL || (peerN == 0 && ms - lastScanMs >= 20000UL))) scanPeers();

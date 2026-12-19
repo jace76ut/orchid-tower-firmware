@@ -69,8 +69,18 @@ nav button svg{width:24px;height:24px}
 nav button.on{color:var(--gold2)}
 .tab{display:none} .tab.on{display:block;animation:fade .35s}
 @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1}}
-.log div{display:flex;gap:10px;padding:6px 0;border-bottom:1px dashed rgba(217,184,106,.15);font-size:13.5px}
-.log div b{font-weight:400;color:var(--mute);min-width:96px}
+.log .e{display:flex;gap:10px;padding:6px 0;border-bottom:1px dashed rgba(217,184,106,.15);font-size:13.5px}
+.log .e b{font-weight:400;color:var(--mute);min-width:72px;flex:none}
+.log details{border-bottom:1px dashed rgba(217,184,106,.18)}
+.log details details{margin-left:14px;border-bottom:0;border-top:1px dashed rgba(217,184,106,.12)}
+.log summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px;padding:9px 0;color:var(--gold2)}
+.log summary::-webkit-details-marker{display:none}
+.log summary:before{content:"\25B8";color:var(--mute);display:inline-block;transition:transform .2s;width:10px}
+.log details[open]>summary:before{transform:rotate(90deg)}
+.log summary small{margin-left:auto;color:var(--mute);font-size:12px}
+.log details.mo>summary{font-family:Georgia,serif;font-size:17px}
+.log details.dy>summary{color:var(--ink);font-size:14px}
+.log details.dy .e{padding-left:18px}
 .banner{border-radius:16px;padding:12px 14px;margin:10px 0;background:linear-gradient(135deg,rgba(208,106,168,.25),rgba(217,184,106,.15));border:1px solid rgba(241,169,210,.45)}
 .prog{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
 .hint{font-size:12.5px;color:var(--mute);margin-top:6px}
@@ -132,7 +142,8 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
  <div class="card"><h2>Nourish <small id="fertSub"></small></h2>
   <div id="fertText" class="muted"></div>
   <div class="row" style="margin-top:10px"><button class="orchid" id="fedBtn" onclick="fed()">Fed today</button></div></div>
- <div class="card"><h2>Journal</h2><div class="log" id="log"></div></div>
+ <div class="card"><h2>Journal <small id="jSub"></small></h2><div class="muted" id="jMsg"></div><div class="log" id="log"></div>
+  <div class="hint">Kept on the tower with no limit, so it survives restarts, updates and power cuts. Tap a month, week or day to open or close it.</div></div>
 </section>
 
 <!-- ============ WATER ============ -->
@@ -322,8 +333,52 @@ function show(s){if(!BASE&&s.fw){if(!PAGEFW)PAGEFW=s.fw;else if(s.fw!==PAGEFW){l
  $('tpOn').classList.toggle('lit',!!s.pump);$('tpOff').classList.toggle('lit',!s.pump);
  $('tlOn').classList.toggle('lit',s.light>0.5);$('tlOff').classList.toggle('lit',s.light<=0.5);
  $('wifiSub').innerHTML=s.sta?'<span class="pill ok">'+s.ip+'</span>':'<span class="pill">own network only</span>';
- $('log').innerHTML=s.log.length?s.log.map(e=>'<div><b>'+(e[0]>1700000000?ago(e[0]):'&ndash;')+'</b><span>'+esc(e[1])+'</span></div>').join(''):'<div class="muted">Nothing yet.</div>';
+ journal(s);
 }
+
+// ---------- journal: month > week > day, newest first. Times are the tower's own time zone. Older months load when opened.
+let JM={},JOPEN={},JIDX=[],JSEQ=-1,JBASE=null,JBUSY=false,JPEND=[],JNOW=null;
+const UTC={timeZone:'UTC'};
+function jD(e){return new Date((e[0]+e[1]*60)*1000);}          // tower-local clock time, read with the UTC getters
+function p2(n){return String(n).padStart(2,'0');}
+function jDay(d){return d.getUTCFullYear()+'-'+p2(d.getUTCMonth()+1)+'-'+p2(d.getUTCDate());}
+function jWk(d){return jDay(new Date(d.getTime()-d.getUTCDay()*86400000));}   // weeks start on Sunday
+function jFmt(d,o){return d.toLocaleString([],Object.assign({},o,UTC));}
+function jCount(n){return n+(n===1?' entry':' entries');}
+async function jLoad(m){const r=await fetch(BASE+'/api/log?m='+m);const j=await r.json();JM[m]=j.e;JPEND=j.p||[];}
+async function jRefresh(s){if(JBUSY)return;JBUSY=true;const seq=s.logSeq;
+ try{const ix=await (await fetch(BASE+'/api/logmonths')).json();JIDX=ix.months.map(x=>x[0]);
+  const cur=JNOW?JNOW.slice(0,7):JIDX[0];
+  const want=[cur,...JIDX.filter(m=>m!==cur&&(JM[m]||JOPEN['m'+m]))].filter(Boolean);   // the current month, and any month already open
+  for(const m of want)await jLoad(m);
+  JSEQ=seq;jDraw();}catch(e){}
+ JBUSY=false;}
+function journal(s){
+ $('jMsg').textContent=s.logMsg||'';
+ $('jSub').innerHTML=s.logPct>=90?'<span class="pill warn">storage '+Math.round(s.logPct)+'% full</span>':'';
+ if(!s.jfs){$('log').innerHTML=s.log.length?s.log.map(e=>'<div class="e"><b>'+(e[0]>1700000000?ago(e[0]):'&ndash;')+'</b><span>'+esc(e[1])+'</span></div>').join(''):'<div class="muted">Nothing yet.</div>';JSEQ=-1;return;}
+ if(JBASE!==BASE){JBASE=BASE;JM={};JOPEN={};JIDX=[];JSEQ=-1;}
+ JNOW=s.tv&&s.off!==undefined?jDay(new Date((s.now+s.off*60)*1000)):null;
+ if(s.logSeq!==JSEQ)jRefresh(s);}
+function jDet(k,cls,title,count,inner,def){const open=k in JOPEN?JOPEN[k]:def;
+ return '<details class="'+cls+'" data-k="'+k+'"'+(open?' open':'')+'><summary>'+title+'<small>'+count+'</small></summary>'+inner+'</details>';}
+function jMonth(m){const es=JM[m];if(!es)return '<div class="muted" style="padding:6px 0 10px 18px">Loading&hellip;</div>';
+ if(!es.length)return '<div class="muted" style="padding:6px 0 10px 18px">Nothing this month.</div>';
+ const wk={};es.forEach(e=>{const d=jD(e),w=jWk(d),dy=jDay(d);((wk[w]=wk[w]||{})[dy]=wk[w][dy]||[]).push([d,e[2]]);});
+ return Object.keys(wk).sort().reverse().map(w=>{const days=wk[w];const n=Object.values(days).reduce((a,x)=>a+x.length,0);
+  const wd=new Date(w+'T00:00:00Z');const curW=JNOW&&jWk(new Date(JNOW+'T00:00:00Z'))===w;
+  const inner=Object.keys(days).sort().reverse().map(dy=>{const list=days[dy].slice().sort((a,b)=>b[0]-a[0]);
+   const t=jFmt(new Date(dy+'T00:00:00Z'),{weekday:'short',month:'short',day:'numeric'});
+   return jDet('d'+dy,'dy',(dy===JNOW?'Today, ':'')+t,jCount(list.length),
+    list.map(x=>'<div class="e"><b>'+jFmt(x[0],{hour:'numeric',minute:'2-digit'})+'</b><span>'+esc(x[1])+'</span></div>').join(''),dy===JNOW);}).join('');
+  return jDet('w'+w,'wk',(curW?'This week':'Week of '+jFmt(wd,{month:'short',day:'numeric'})),jCount(n),inner,curW);}).join('');}
+function jDraw(){const box=$('log');const cur=JNOW?JNOW.slice(0,7):JIDX[0];
+ const months=[...new Set([cur,...JIDX].filter(Boolean))].sort().reverse();
+ let h=JPEND.length?'<div class="muted" style="padding:6px 0">Waiting for the clock to be set: '+JPEND.map(esc).join('; ')+'</div>':'';
+ h+=months.length?months.map(m=>jDet('m'+m,'mo',jFmt(new Date(m+'-01T00:00:00Z'),{month:'long',year:'numeric'}),JM[m]?jCount(JM[m].length):'',jMonth(m),m===cur)).join(''):'<div class="muted">Nothing yet.</div>';
+ box.innerHTML=h;
+ box.querySelectorAll('details').forEach(d=>d.addEventListener('toggle',()=>{JOPEN[d.dataset.k]=d.open;
+  const k=d.dataset.k;if(d.open&&k[0]==='m'&&!JM[k.slice(1)])jLoad(k.slice(1)).then(jDraw).catch(()=>toast('Could not load that month'));}));}
 function refresh(){return api('/api/state');}
 async function poll(){await refresh();setTimeout(poll,ST&&ST.pump?1000:3000);}
 
