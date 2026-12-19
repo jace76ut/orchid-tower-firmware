@@ -282,7 +282,9 @@ function dayChips(mask,cb){const w=document.createElement('div');w.className='da
 function el(h){const t=document.createElement('template');t.innerHTML=h.trim();return t.content.firstChild;}
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 
-function show(s){ST=s;
+let PAGEFW='';
+function show(s){if(!BASE&&s.fw){if(!PAGEFW)PAGEFW=s.fw;else if(s.fw!==PAGEFW){location.reload();return;}}   // this tower got new firmware: load its new page
+ ST=s;
  $('clock').textContent=(TOWERS.length>1&&s.name?s.name+' \u00b7 ':'')+(s.tv?s.clock:'clock not set - Setup tab');
  const pct=Math.max(0,Math.min(100,s.pct));$('wfill').style.height=pct+'%';
  $('tankPct').textContent=Math.round(pct)+'%';$('tankMl').textContent=s.ml+' mL in the reservoir';

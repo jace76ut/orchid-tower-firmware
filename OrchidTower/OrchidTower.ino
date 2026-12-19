@@ -386,7 +386,7 @@ String configJson() {
 }
 String stateJson() {
   time_t now = time(nullptr); bool tv = timeValid();
-  String j = "{\"name\":" + jstr(towerName.c_str()) + ",\"host\":" + jstr(hostId.c_str()) + ",\"tv\":" + String(tv ? 1 : 0) + ",\"now\":" + String((uint32_t)now);
+  String j = "{\"name\":" + jstr(towerName.c_str()) + ",\"host\":" + jstr(hostId.c_str()) + ",\"tv\":" + String(tv ? 1 : 0) + ",\"now\":" + String((uint32_t)now) + ",\"fw\":" + jstr(FW_VERSION);
   if (tv) { tm t = localNow(); char b[40]; strftime(b, 40, "%a %b %d  %H:%M", &t); j += ",\"clock\":\"" + String(b) + "\""; }
   uint32_t ranMs = (uint32_t)(millis() - pumpStartMs);
   uint32_t left = pumpOn ? (pumpDurMs - (ranMs < pumpDurMs ? ranMs : pumpDurMs)) / 1000 + 1 : 0;
