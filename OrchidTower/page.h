@@ -136,7 +136,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
 <!-- ============ WATER ============ -->
 <section class="tab" id="t-water">
  <div class="card"><h2>Rain programs</h2>
-  <div class="hint">Like a sprinkler timer: pick days of the week or every few days, up to four start times, and how long each shower runs. Programs that overlap simply take turns.</div>
+  <div class="hint">Like a sprinkler timer: pick days of the week or every few days, up to four start times or a repeat (for example every 6 hours), and how long each shower runs in seconds, minutes or hours. There is no time limit, so keep an eye on the reservoir estimate. Programs that overlap simply take turns.</div>
   <div id="wfollow"></div><div id="wprogs"></div>
   <div class="row" style="margin-top:14px" id="wsave"><button class="primary" onclick="saveAll()">Save rain programs</button></div></div>
 </section>
@@ -144,7 +144,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
 <!-- ============ LIGHT ============ -->
 <section class="tab" id="t-light">
  <div class="card"><h2>Light schedule</h2>
-  <div class="hint">One schedule runs every light ring. While you set it up, the brightness slider shows on the lights straight away, whatever the time. The on / off times only take effect when you save.</div>
+  <div class="hint">One schedule runs every light ring. Set an off time or how long they stay on, and repeat it if you like (for example on 2 hours, every 6 hours). While you set it up, the brightness slider shows on the lights straight away, whatever the time. The times only take effect when you save.</div>
   <div id="lfollow"></div><div id="lprogs"></div>
   <div class="muted" id="lprev" style="margin-top:8px"></div>
   <div class="row" style="margin-top:14px" id="lsave"><button class="primary" onclick="saveAll()">Save light schedule</button><button class="ghost" id="lcancel" style="display:none" onclick="api('/api/preview?off=1')">Stop preview</button></div></div>
@@ -244,7 +244,10 @@ function mark(ok){const b=LASTBTN;if(!b)return;LASTBTN=null;clearTimeout(b._t);b
  b._t=setTimeout(()=>b.classList.remove('done','fail'),1600);}
 async function api(u,body){const quiet=u==='/api/state';try{const r=await fetch(BASE+u,body?{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body}:{});
  const j=await r.json();if(j&&j.tv!==undefined)show(j);if(!quiet)mark(r.ok);return j;}catch(e){if(!quiet){mark(false);toast('Tower not reachable');}}}
-function water(s){api('/api/pump?s='+s);toast('Rain for '+s+' s');}
+function water(s){api('/api/pump?s='+s);toast('Rain for '+fmtDur(s));}
+function fmtDur(s){s=Math.round(+s||0);if(s<60)return s+' s';if(s<3600)return Math.floor(s/60)+' min'+(s%60?' '+(s%60)+' s':'');const m=Math.floor(s%3600/60);return Math.floor(s/3600)+' h'+(m?' '+m+' min':'');}
+const USEC=[1,60,3600];
+function unitSel(cls,opts,val){return '<select class="'+cls+'">'+opts.map(o=>'<option value="'+o[0]+'"'+(o[0]==val?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>';}
 function refill(){api('/api/refill');toast('Reservoir full');}
 function setLevel(){const v=$('setMl').value;if(v!=='')api('/api/refill?ml='+v).then(()=>toast('Level set'));}
 function fed(){api('/api/fed');toast('Noted in the journal');}
@@ -285,8 +288,8 @@ function show(s){ST=s;
  $('tankPct').textContent=Math.round(pct)+'%';$('tankMl').textContent=s.ml+' mL in the reservoir';
  $('tankDays').textContent=s.daysLeft>=999?'':'about '+(s.daysLeft<2?s.daysLeft.toFixed(1):Math.round(s.daysLeft))+' days of rain left';
  $('tankSub').textContent=s.lastRefill?'refilled '+ago(s.lastRefill):'';
- $('pumpSub').innerHTML=s.pump?'<span class="pill ok">raining &middot; '+s.left+' s</span>':'';
- $('nextWater').textContent=s.pump?('Now: '+s.why):(s.next?'Next: '+s.nextName+', '+fmtWhen(s.next)+' for '+s.nextDur+' s':(s.tv?'No rain scheduled':'Waiting for the clock'));
+ $('pumpSub').innerHTML=s.pump?'<span class="pill ok">raining &middot; '+fmtDur(s.left)+' left</span>':'';
+ $('nextWater').textContent=s.pump?('Now: '+s.why):(s.next?'Next: '+s.nextName+', '+fmtWhen(s.next)+' for '+fmtDur(s.nextDur):(s.tv?'No rain scheduled':'Waiting for the clock'));
  const lv=s.light;$('lightPct').textContent=Math.round(lv)+'%';
  $('bulb').style.background='radial-gradient(circle at 40% 35%,rgba(255,244,214,'+(0.15+lv/110)+'),rgba(217,184,106,'+(lv/160)+') 60%,transparent 75%)';
  $('bulb').style.boxShadow='0 0 '+(lv*0.6)+'px rgba(243,223,168,'+(lv/140)+')';
@@ -309,7 +312,7 @@ function show(s){ST=s;
  else if(s.fwAvail)b+='<div class="banner">Firmware '+esc(s.fwLatest)+' is available. <button onclick="fwUpdate()">Update now</button></div>';
  if(!s.tv)b+='<div class="banner">The tower doesn\'t know the time yet. <button onclick="syncTime()">Use this phone\'s clock</button></div>';
  $('banners').innerHTML=b;
- $('tPump').textContent='board sending: '+(s.pump?'ON ('+s.left+' s left)':'OFF');$('tPump').className='pill'+(s.pump?' ok':'');
+ $('tPump').textContent='board sending: '+(s.pump?'ON ('+fmtDur(s.left)+' left)':'OFF');$('tPump').className='pill'+(s.pump?' ok':'');
  $('tLight').textContent='board sending: '+(s.light>0.5?'ON '+Math.round(s.light)+'% (duty '+Math.round(s.duty)+'%)':'OFF');$('tLight').className='pill'+(s.light>0.5?' ok':'');
  $('tpOn').classList.toggle('lit',!!s.pump);$('tpOff').classList.toggle('lit',!s.pump);
  $('tlOn').classList.toggle('lit',s.light>0.5);$('tlOff').classList.toggle('lit',s.light<=0.5);
@@ -325,37 +328,58 @@ function waterEditor(p,i){
   '<input class="nm" value="'+esc(p.name)+'" style="flex:1;font-family:Georgia,serif;font-size:17px;color:var(--gold2)"><button class="ghost del" onclick="delWater('+i+')">Delete</button></div>'+
   '<label>Repeat</label><div class="seg"><button data-m="0">Days of the week</button><button data-m="1">Every few days</button></div>'+
   '<div class="dwrap" style="margin-top:8px"></div><div class="iwrap row" style="margin-top:8px"><span class="muted">every</span><select class="iv"></select><span class="muted">days, counting from the day you save</span></div>'+
-  '<label>Start times</label><div class="times"></div>'+
-  '<label>Run for</label><div class="row"><input type="number" class="dur" min="1" max="300" value="'+p.dur+'"><span class="muted">seconds</span><span class="muted est"></span></div></div>');
+  '<label class="stl">Start times</label><div class="times"></div>'+
+  '<div class="seg" style="margin-top:8px"><button data-r="0">Only at these times</button><button data-r="1">Repeat</button></div>'+
+  '<div class="repwrap row" style="margin-top:8px"><span class="muted">every</span><input type="number" class="ev" min="1" value="'+(p.ev?p.ev/(p.evu==1?1:60):6)+'">'+unitSel('evu',[[1,'minutes'],[2,'hours']],p.ev?p.evu:2)+
+  '<span class="muted">until</span><input type="time" class="until" value="'+(p.until||'')+'"><span class="muted">(blank = end of the day)</span></div>'+
+  '<label>Run for</label><div class="row"><input type="number" class="dur" min="1" value="'+Math.max(1,Math.round(p.dur/USEC[p.du||0]))+'">'+unitSel('du',[[0,'seconds'],[1,'minutes'],[2,'hours']],p.du||0)+'<span class="muted est"></span></div></div>');
  const chips=dayChips(p.days,()=>{});d.querySelector('.dwrap').appendChild(chips);
  const iv=d.querySelector('.iv');for(let k=1;k<=14;k++)iv.add(new Option(k,k));iv.value=p.iv||2;
  const times=d.querySelector('.times');p.st.forEach(t=>{times.appendChild(el('<input type="time" value="'+t+'">'));});
- let mode=p.mode;const segs=d.querySelectorAll('.seg button');
+ let mode=p.mode;const segs=d.querySelectorAll('.seg button[data-m]');
  const setMode=m=>{mode=m;segs.forEach(b=>b.classList.toggle('on',+b.dataset.m===m));d.querySelector('.dwrap').style.display=m?'none':'';d.querySelector('.iwrap').style.display=m?'':'none';};
  segs.forEach(b=>b.onclick=()=>setMode(+b.dataset.m));setMode(mode);
- const est=()=>{const ml=Math.round(CFG.flow*(+d.querySelector('.dur').value||0)/60);d.querySelector('.est').textContent='~'+ml+' mL pumped (most drips back)';};
- d.querySelector('.dur').oninput=est;est();
+ let rep=!!p.ev;const rsegs=d.querySelectorAll('.seg button[data-r]');
+ const setRep=r=>{rep=r;rsegs.forEach(b=>b.classList.toggle('on',!!+b.dataset.r===r));d.querySelector('.repwrap').style.display=r?'':'none';
+  [...times.children].forEach((t,k)=>t.style.display=r&&k>0?'none':'');d.querySelector('.stl').textContent=r?'First start':'Start times';};
+ rsegs.forEach(b=>b.onclick=()=>setRep(!!+b.dataset.r));setRep(rep);
+ const est=()=>{const sec=(+d.querySelector('.dur').value||0)*USEC[+d.querySelector('.du').value];const ml=Math.round(CFG.flow*sec/60);d.querySelector('.est').textContent='~'+ml+' mL pumped (most drips back)';};
+ d.querySelector('.dur').oninput=est;d.querySelector('.du').onchange=est;est();
  d.collect=()=>{const q='w'+i;const o={};o[q+'en']=d.querySelector('.switch input').checked?1:0;o[q+'name']=d.querySelector('.nm').value;
-  o[q+'mode']=mode;o[q+'days']=chips.mask();o[q+'iv']=iv.value;o[q+'dur']=d.querySelector('.dur').value;
-  [...times.children].forEach((t,k)=>o[q+'s'+k]=t.value);return o;};
+  o[q+'mode']=mode;o[q+'days']=chips.mask();o[q+'iv']=iv.value;o[q+'dur']=d.querySelector('.dur').value;o[q+'du']=d.querySelector('.du').value;
+  [...times.children].forEach((t,k)=>o[q+'s'+k]=t.value);
+  o[q+'rep']=rep?1:0;o[q+'ev']=d.querySelector('.ev').value;o[q+'evu']=d.querySelector('.evu').value;o[q+'until']=rep?d.querySelector('.until').value:'';return o;};
  return d;}
 function lightEditor(p,i){
  const d=el('<div class="prog"><div class="row"><label class="switch"><input type="checkbox" '+(p.en?'checked':'')+'><i></i></label>'+
   '<span style="flex:1;font-family:Georgia,serif;font-size:17px;color:var(--gold2)">Schedule on</span><input class="nm" type="hidden" value="'+esc(p.name)+'"><button class="ghost del" onclick="delLight()">Delete</button></div>'+
   '<label>Days</label><div class="dwrap"></div>'+
-  '<div class="row"><div><label>Lights on</label><input type="time" class="on" value="'+p.on+'"></div><div><label>Lights off</label><input type="time" class="off" value="'+p.off+'"></div></div>'+
+  '<label>Lights on</label><input type="time" class="ton" value="'+p.on+'">'+
+  '<label>Lights off</label><div class="seg"><button data-u="0">At a set time</button><button data-u="1">After a length of time</button></div>'+
+  '<div class="offwrap" style="margin-top:8px"><input type="time" class="off" value="'+p.off+'"></div>'+
+  '<div class="forwrap row" style="margin-top:8px"><span class="muted">stay on for</span><input type="number" class="for" min="1" value="'+(p.fu==1?p['for']:Math.max(1,Math.round(p['for']/60)))+'">'+unitSel('fu',[[1,'minutes'],[2,'hours']],p.fu||2)+'</div>'+
+  '<label>Repeat</label><div class="seg"><button data-p="0">Once a day</button><button data-p="1">Repeat</button></div>'+
+  '<div class="lrepwrap row" style="margin-top:8px"><span class="muted">every</span><input type="number" class="ev" min="1" value="'+(p.ev?p.ev/(p.evu==1?1:60):6)+'">'+unitSel('evu',[[1,'minutes'],[2,'hours']],p.ev?p.evu:2)+'<span class="muted">through the day, starting at the on time</span></div>'+
   '<label>Brightness <span class="lv">'+p.lvl+'%</span></label><input type="range" class="lvl" min="5" max="100" value="'+p.lvl+'">'+
   '<label>Transition</label><div class="seg"><button data-r="0">Instant on / off</button><button data-r="1">Dawn &amp; dusk fade</button></div>'+
   '<div class="rwrap row" style="margin-top:8px"><span class="muted">fade over</span><select class="ramp"></select><span class="muted">minutes</span></div></div>');
  const chips=dayChips(p.days,()=>{});d.querySelector('.dwrap').appendChild(chips);
  const rs=d.querySelector('.ramp');[5,10,15,20,30,45,60,90,120].forEach(v=>rs.add(new Option(v,v)));rs.value=p.ramp||30;
  d.querySelector('.lvl').oninput=e=>{d.querySelector('.lv').textContent=e.target.value+'%';previewLight(e.target.value);};
- let fade=p.ramp>0;const segs=d.querySelectorAll('.seg button');
+ let fade=p.ramp>0;const segs=d.querySelectorAll('.seg button[data-r]');
  const setF=f=>{fade=f;segs.forEach(b=>b.classList.toggle('on',!!+b.dataset.r===f));d.querySelector('.rwrap').style.display=f?'':'none';};
  segs.forEach(b=>b.onclick=()=>setF(!!+b.dataset.r));setF(fade);
+ let useFor=!!p.use;const usegs=d.querySelectorAll('.seg button[data-u]');
+ const setU=u=>{useFor=u;usegs.forEach(b=>b.classList.toggle('on',!!+b.dataset.u===u));d.querySelector('.offwrap').style.display=u?'none':'';d.querySelector('.forwrap').style.display=u?'':'none';};
+ usegs.forEach(b=>b.onclick=()=>setU(!!+b.dataset.u));setU(useFor);
+ let lrep=!!p.ev;const psegs=d.querySelectorAll('.seg button[data-p]');
+ const setP=r=>{lrep=r;psegs.forEach(b=>b.classList.toggle('on',!!+b.dataset.p===r));d.querySelector('.lrepwrap').style.display=r?'':'none';};
+ psegs.forEach(b=>b.onclick=()=>setP(!!+b.dataset.p));setP(lrep);
  d.collect=()=>{const q='l'+i;const o={};o[q+'en']=d.querySelector('.switch input').checked?1:0;o[q+'name']=d.querySelector('.nm').value;
-  o[q+'days']=chips.mask();o[q+'on']=d.querySelector('.on').value;o[q+'off']=d.querySelector('.off').value;
-  o[q+'lvl']=d.querySelector('.lvl').value;o[q+'ramp']=fade?rs.value:0;return o;};
+  o[q+'days']=chips.mask();o[q+'on']=d.querySelector('.ton').value;o[q+'off']=d.querySelector('.off').value;
+  o[q+'lvl']=d.querySelector('.lvl').value;o[q+'ramp']=fade?rs.value:0;
+  o[q+'use']=useFor?1:0;o[q+'for']=d.querySelector('.for').value;o[q+'fu']=d.querySelector('.fu').value;
+  o[q+'rep']=lrep?1:0;o[q+'ev']=d.querySelector('.ev').value;o[q+'evu']=d.querySelector('.evu').value;return o;};
  return d;}
 
 let WED=[],LED=[];
@@ -377,7 +401,7 @@ function render(c){CFG=c;
 async function saveRaw(o,msg){try{const r=await fetch(BASE+'/api/save',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o)});
  render(await r.json());mark(true);toast(msg);refresh();}catch(e){mark(false);toast('Could not save');}}
 function delWater(i){const n=CFG.w[i].name||('Program '+(i+1));if(!confirm('Delete the rain program "'+n+'"? Its start times are cleared and it is switched off.'))return;
- const q='w'+i,o={};o[q+'en']=0;o[q+'name']='Program '+(i+1);o[q+'mode']=0;o[q+'days']=127;o[q+'iv']=2;o[q+'dur']=20;for(let k=0;k<4;k++)o[q+'s'+k]='';
+ const q='w'+i,o={};o[q+'en']=0;o[q+'name']='Program '+(i+1);o[q+'mode']=0;o[q+'days']=127;o[q+'iv']=2;o[q+'dur']=20;o[q+'du']=0;o[q+'rep']=0;for(let k=0;k<4;k++)o[q+'s'+k]='';
  saveRaw(o,'Rain program deleted');}
 function delLight(){if(!confirm('Delete the light schedule? The lights stop following any times until you set a new one.'))return;
  saveRaw({l0en:0,l0name:'Lights',l0days:127,l0on:'07:00',l0off:'19:00',l0lvl:80,l0ramp:30},'Light schedule deleted');}
