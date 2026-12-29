@@ -7,6 +7,7 @@
     up to 4 start times or a repeat (every N minutes / hours, until a set time), run length in seconds, minutes or hours.
   * Light schedule: one master schedule for all light rings - on time, off time or "on for" minutes / hours,
     optional repeat every N minutes / hours, days, brightness, instant or dawn/dusk fade.
+    Or "follow the sun": on at sunrise, off at sunset for a ZIP code (looked up online once, then worked out on the tower each day).
   * Water-remaining estimate: evaporation only (the tower recirculates, so pumping uses no water by itself):
     one rate while the pump is idle (mL/day) and one while it runs (mL/hour).
   * Fertilizer reminders with a periodic flush / fresh-water reminder.
@@ -339,6 +340,67 @@ float tankNowMl() {                               // estimate right now, countin
 }
 float tankPct() { return cfg.tankMl ? 100.0f * tankNowMl() / cfg.tankMl : 0; }
 
+// ------------------------------------------------------------------ follow the sun
+String jsonStr(const String& b, const String& key, int from = 0);
+// Kept in their own flash keys so older saved settings still load. The ZIP is looked up once (api.zippopotam.us);
+// sunrise / sunset are then worked out on the tower every day, so the lights keep following the sun without internet.
+uint8_t sunMode = 0;                       // 1 = light schedule follows sunrise -> sunset instead of the clock times
+String sunZip, sunPlace, sunMsg;           // ZIP as typed, "Sandy, UT", last lookup result
+float sunLat = 0, sunLon = 0;              // 0,0 = no location yet
+int sunRise = -1, sunSet = -1, sunDay = -1; // today's local minutes after midnight; sunDay = day they were worked out for
+bool sunLocOK() { return !(sunLat == 0 && sunLon == 0); }
+void loadSun() {
+  sunMode = prefs.getUChar("lsun", 0) == 1; sunZip = prefs.getString("szip", ""); sunPlace = prefs.getString("splace", "");
+  sunLat = prefs.getFloat("slat", 0); sunLon = prefs.getFloat("slon", 0);
+}
+void saveSun() {
+  prefs.putUChar("lsun", sunMode); prefs.putString("szip", sunZip); prefs.putString("splace", sunPlace);
+  prefs.putFloat("slat", sunLat); prefs.putFloat("slon", sunLon); sunDay = -1;
+}
+// NOAA sunrise equation (official zenith 90.833 deg, the sun's top edge at the horizon). Returns UTC hours, or -1 if the sun
+// doesn't rise / set that day (only happens near the poles).
+float sunUtcHours(int doy, float lat, float lon, bool rise) {
+  const float D = PI / 180.0f; float lngH = lon / 15.0f;
+  float t = doy + ((rise ? 6.0f : 18.0f) - lngH) / 24.0f;
+  float M = 0.9856f * t - 3.289f;
+  float L = fmodf(M + 1.916f * sinf(M * D) + 0.020f * sinf(2 * M * D) + 282.634f + 720.0f, 360.0f);
+  float RA = fmodf(atanf(0.91764f * tanf(L * D)) / D + 720.0f, 360.0f);
+  RA = (RA + (floorf(L / 90.0f) * 90.0f - floorf(RA / 90.0f) * 90.0f)) / 15.0f;
+  float sinDec = 0.39782f * sinf(L * D), cosDec = cosf(asinf(sinDec));
+  float cosH = (cosf(90.833f * D) - sinDec * sinf(lat * D)) / (cosDec * cosf(lat * D));
+  if (cosH > 1 || cosH < -1) return -1;
+  float H = (rise ? 360.0f - acosf(cosH) / D : acosf(cosH) / D) / 15.0f;
+  float T = H + RA - 0.06571f * t - 6.622f;
+  return fmodf(T - lngH + 48.0f, 24.0f);
+}
+int utcOffsetMin() {                              // local time minus UTC right now, minutes (follows daylight saving)
+  time_t n = time(nullptr); tm l, g; localtime_r(&n, &l); gmtime_r(&n, &g);
+  int dd = l.tm_yday - g.tm_yday; if (dd > 1) dd = -1; else if (dd < -1) dd = 1;
+  return dd * 1440 + (l.tm_hour - g.tm_hour) * 60 + (l.tm_min - g.tm_min);
+}
+void updateSun() {                                // works out today's sunrise / sunset once a day
+  if (!timeValid() || !sunLocOK()) { sunRise = sunSet = -1; return; }
+  tm t = localNow(); if (t.tm_yday == sunDay) return;
+  sunDay = t.tm_yday; int off = utcOffsetMin();
+  float r = sunUtcHours(t.tm_yday + 1, sunLat, sunLon, true), st = sunUtcHours(t.tm_yday + 1, sunLat, sunLon, false);
+  sunRise = r < 0 ? -1 : ((int)lroundf(r * 60) + off + 2880) % 1440;
+  sunSet = st < 0 ? -1 : ((int)lroundf(st * 60) + off + 2880) % 1440;
+}
+bool sunActive() { updateSun(); return sunMode && sunRise >= 0 && sunSet > sunRise; }
+bool zipLookup(const String& zip) {               // ZIP -> latitude / longitude / place name, once, over home Wi-Fi
+  if (!staOK) { sunMsg = "Needs home Wi-Fi to look up the ZIP code"; return false; }
+  WiFiClientSecure cl; cl.setInsecure(); HTTPClient h; h.setTimeout(8000);
+  if (!h.begin(cl, "https://api.zippopotam.us/us/" + zip)) { sunMsg = "Couldn't start the ZIP lookup"; return false; }
+  h.addHeader("User-Agent", "OrchidTower");
+  int code = h.GET();
+  if (code != 200) { h.end(); sunMsg = code == 404 ? "ZIP code " + zip + " wasn't found" : "Couldn't look up the ZIP code (" + String(code) + ")"; return false; }
+  String b = h.getString(); h.end();
+  String la = jsonStr(b, "latitude"), lo = jsonStr(b, "longitude"), pl = jsonStr(b, "place name"), stt = jsonStr(b, "state abbreviation");
+  if (!la.length() || !lo.length()) { sunMsg = "The ZIP lookup didn't return a location"; return false; }
+  sunLat = la.toFloat(); sunLon = lo.toFloat(); sunPlace = stt.length() ? pl + ", " + stt : pl; sunZip = zip;
+  sunMsg = "Found " + sunPlace; saveSun(); return true;
+}
+
 // ------------------------------------------------------------------ lights
 int lightDur(const LightProg& p) {                // minutes the lights stay on each time
   if (p.useFor) return p.onFor ? p.onFor : 1;
@@ -367,7 +429,10 @@ float scheduledLight() {
   time_t n = time(nullptr); tm t; localtime_r(&n, &t);
   tm y = dayStart(-1);
   float m = t.tm_hour * 60 + t.tm_min + t.tm_sec / 60.0f, lv = 0;
-  if (cfg.l[0].en) lv = progFactor(cfg.l[0], m, t, y);    // one master schedule drives every light ring
+  if (cfg.l[0].en) {                                        // one master schedule drives every light ring
+    if (sunActive()) { LightProg p = cfg.l[0]; p.on = sunRise; p.off = sunSet; p.useFor = 0; p.every = 0; lv = progFactor(p, m, t, y); }
+    else lv = progFactor(cfg.l[0], m, t, y);                // clock times (also the fallback until a ZIP code is found)
+  }
   return lv;
 }
 void outputLight(float pct) {
@@ -454,7 +519,10 @@ String configJson() {
     const LightProg& p = cfg.l[i]; if (i) j += ",";
     j += "{\"en\":" + String(p.en) + ",\"days\":" + p.days + ",\"on\":\"" + hm(p.on) + "\",\"off\":\"" + hm(p.off) + "\",\"lvl\":" + p.level + ",\"ramp\":" + p.ramp + ",\"use\":" + p.useFor + ",\"for\":" + p.onFor + ",\"fu\":" + p.forUnit + ",\"ev\":" + p.every + ",\"evu\":" + p.everyUnit + ",\"name\":" + jstr(p.name) + "}";
   }
-  j += "],\"tank\":" + String(cfg.tankMl) + ",\"flow\":" + cfg.flowMlMin + ",\"evap\":" + cfg.evapMlDay + ",\"evapRun\":" + evapRunMlH + ",\"low\":" + cfg.lowPct;
+  updateSun();
+  j += "],\"sun\":" + String(sunMode) + ",\"zip\":" + jstr(sunZip.c_str()) + ",\"place\":" + jstr(sunPlace.c_str()) + ",\"sunMsg\":" + jstr(sunMsg.c_str());
+  j += ",\"rise\":\"" + (sunRise >= 0 ? hm(sunRise) : String("")) + "\",\"set\":\"" + (sunSet >= 0 ? hm(sunSet) : String("")) + "\"";
+  j += ",\"tank\":" + String(cfg.tankMl) + ",\"flow\":" + cfg.flowMlMin + ",\"evap\":" + cfg.evapMlDay + ",\"evapRun\":" + evapRunMlH + ",\"low\":" + cfg.lowPct;
   j += ",\"fertEn\":" + String(cfg.fertEn) + ",\"fertDays\":" + cfg.fertDays + ",\"flush\":" + cfg.flushEvery + ",\"tz\":" + jstr(cfg.tz);
   j += ",\"ssid\":" + jstr(prefs.getString("ssid", "").c_str());
   j += ",\"passSaved\":" + String(prefs.getString("pass", "").length() ? 1 : 0);
@@ -475,6 +543,7 @@ String stateJson() {
   uint32_t left = pumpOn ? (pumpDurMs - (ranMs < pumpDurMs ? ranMs : pumpDurMs)) / 1000 + 1 : 0;
   j += ",\"pumpPctNow\":" + String(pumpOn ? (softStarting ? 100 : pumpRunPct) : 0) + ",\"pump\":" + String(pumpOn ? 1 : 0) + ",\"left\":" + left + ",\"why\":" + jstr(pumpWhy.c_str());
   j += ",\"light\":" + String(lightNow, 1) + ",\"sched\":" + String(scheduledLight(), 1) + ",\"manual\":" + String(manualMode ? 1 : 0) + ",\"man\":" + manualLevel + ",\"prev\":" + previewLevel + ",\"duty\":" + String(lightDutyPct, 1);
+  j += ",\"sunOn\":" + String(cfg.l[0].en && sunActive() ? 1 : 0) + ",\"rise\":\"" + (sunRise >= 0 ? hm(sunRise) : String("")) + "\",\"set\":\"" + (sunSet >= 0 ? hm(sunSet) : String("")) + "\"";
   float use = dailyUseMl();
   j += ",\"ml\":" + String((int)tankNowMl()) + ",\"pct\":" + String(tankPct(), 1) + ",\"daysLeft\":" + String(use > 0 ? tankNowMl() / use : 999, 1) + ",\"use\":" + String((int)use);
   String nn; uint32_t nd = 0; time_t nw = nextWater(nn, nd);
@@ -574,6 +643,18 @@ void handleSave() {
     l.everyUnit = server.arg(p + "evu").toInt() == U_MIN ? U_MIN : U_HOUR;         // repeat every N minutes / hours
     l.every = server.arg(p + "rep") == "1" ? constrain(server.arg(p + "ev").toInt() * (long)(unitSecs(l.everyUnit) / 60), 1L, 1440L) : 0;
     cleanName(l.name, server.arg(p + "name"), "Lights");
+    if (i == 0 && server.hasArg("l0sun")) {                                       // follow the sun: on at sunrise, off at sunset
+      uint8_t was = sunMode; String oldPlace = sunPlace;
+      String zip = server.arg("l0zip"); zip.trim();
+      bool zipOk = zip.length() == 5; for (unsigned k = 0; k < zip.length(); k++) if (zip[k] < '0' || zip[k] > '9') zipOk = false;
+      sunMode = server.arg("l0sun") == "1";
+      if (zip.length() && !zipOk) sunMsg = "A ZIP code is 5 digits";
+      else if (zipOk && (zip != sunZip || !sunLocOK())) zipLookup(zip);
+      if (sunMode && !sunLocOK() && !zip.length()) sunMsg = "Enter a ZIP code so the tower knows where your sun is";
+      saveSun();
+      if (was != sunMode) addLog(sunMode ? (sunPlace.length() ? String("Lights follow the sun (") + sunPlace + ")" : String("Lights follow the sun")) : String("Lights back on clock times"));
+      else if (sunPlace != oldPlace && sunPlace.length()) addLog("Sun location: " + sunPlace);
+    }
   }
   cfg.l[1].en = 0;                                       // single master schedule
   if (lightSaved) { previewLevel = -1; setManual(false, -1); }      // saving the schedule ends the preview; the lights follow it now
@@ -608,9 +689,9 @@ String schedText() {                       // compact schedule export another to
   for (int i = 0; i < 3; i++) { const WaterProg& p = cfg.w[i]; char b[128];
     snprintf(b, sizeof b, "W %d %d %d %d %d %lu %ld %u %u %u %u %d %u %u %d|%s\n", i, p.en, p.mode, p.days, p.interval, (unsigned long)p.dur, (long)p.anchor,
              p.starts[0], p.starts[1], p.starts[2], p.starts[3], p.durUnit, p.every, p.until, p.everyUnit, p.name); t += b; }   // new fields go last so older towers still read the line
-  for (int i = 0; i < 2; i++) { const LightProg& p = cfg.l[i]; char b[112];
-    snprintf(b, sizeof b, "L %d %d %d %u %u %d %d %d %u %d %u %d|%s\n", i, p.en, p.days, p.on, p.off, p.level, p.ramp,
-             p.useFor, p.onFor, p.forUnit, p.every, p.everyUnit, p.name); t += b; }
+  for (int i = 0; i < 2; i++) { const LightProg& p = cfg.l[i]; char b[160];
+    snprintf(b, sizeof b, "L %d %d %d %u %u %d %d %d %u %d %u %d %d %.4f %.4f|%s\n", i, p.en, p.days, p.on, p.off, p.level, p.ramp,
+             p.useFor, p.onFor, p.forUnit, p.every, p.everyUnit, i == 0 ? sunMode : 0, sunLat, sunLon, p.name); t += b; }   // sun fields last: older towers ignore them
   return t;
 }
 String peerIp(const String& host) { for (int i = 0; i < peerN; i++) if (peers[i].host == host) return peers[i].ip; return ""; }
@@ -652,8 +733,16 @@ void syncFollow() {
         }
       }
       if (part == 1 && line[0] == 'L') {
-        int i, en, days, lvl, ramp, use = 0, fu = U_HOUR, evu = U_HOUR; unsigned on, off, onFor = 720, ev = 0;
-        if (sscanf(line.c_str(), "L %d %d %d %u %u %d %d %d %u %d %u %d", &i, &en, &days, &on, &off, &lvl, &ramp, &use, &onFor, &fu, &ev, &evu) >= 7 && i >= 0 && i < 2) {
+        int i, en, days, lvl, ramp, use = 0, fu = U_HOUR, evu = U_HOUR, sun = -1; unsigned on, off, onFor = 720, ev = 0; float sla = 0, slo = 0;
+        int got = sscanf(line.c_str(), "L %d %d %d %u %u %d %d %d %u %d %u %d %d %f %f", &i, &en, &days, &on, &off, &lvl, &ramp, &use, &onFor, &fu, &ev, &evu, &sun, &sla, &slo);
+        if (got >= 13 && i == 0) {                     // the other tower follows the sun: copy that, and its location if we have none
+          bool locNew = got >= 15 && !(sla == 0 && slo == 0) && !sunLocOK();
+          if ((uint8_t)(sun == 1) != sunMode || locNew) {
+            sunMode = sun == 1; if (locNew) { sunLat = sla; sunLon = slo; sunPlace = "same as " + peerName(h); sunZip = ""; }
+            saveSun(); addLog(sunMode ? "Lights follow the sun, copied from " + peerName(h) : "Lights back on clock times, copied from " + peerName(h));
+          }
+        }
+        if (got >= 7 && i >= 0 && i < 2) {
           LightProg& p = cfg.l[i]; p.en = en; p.days = days; p.on = on; p.off = off; p.level = lvl; p.ramp = ramp;
           p.useFor = use ? 1 : 0; p.onFor = onFor >= 1 && onFor <= 1440 ? onFor : 720; p.forUnit = fu == U_MIN ? U_MIN : U_HOUR;
           p.every = ev <= 1440 ? ev : 0; p.everyUnit = evu == U_MIN ? U_MIN : U_HOUR;
@@ -680,7 +769,7 @@ String towersJson() {
 }
 
 // ------------------------------------------------------------------ one-tap firmware updates (GitHub Releases)
-String jsonStr(const String& b, const String& key, int from = 0) {      // tiny JSON string-field reader
+String jsonStr(const String& b, const String& key, int from) {      // tiny JSON string-field reader
   int k = b.indexOf("\"" + key + "\"", from); if (k < 0) return "";
   int c = b.indexOf(':', k); int q1 = b.indexOf('"', c + 1); int q2 = b.indexOf('"', q1 + 1);
   return (c < 0 || q1 < 0 || q2 < 0) ? "" : b.substring(q1 + 1, q2);
@@ -853,7 +942,7 @@ void setup() {
   setRGB(20, 0, 20);                                                // orchid purple while starting
 
   prefs.begin("orchid", false);
-  loadAll(); loadPumpCfg();
+  loadAll(); loadPumpCfg(); loadSun();
   setenv("TZ", cfg.tz, 1); tzset();
   mountLog(prefs);
   { String prevFw = prefs.getString("lastFw", "");

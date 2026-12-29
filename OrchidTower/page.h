@@ -157,7 +157,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
 <!-- ============ LIGHT ============ -->
 <section class="tab" id="t-light">
  <div class="card"><h2>Light schedule</h2>
-  <div class="hint">One schedule runs every light ring. Set an off time or how long they stay on, and repeat it if you like (for example on 2 hours, every 6 hours). While you set it up, the brightness slider shows on the lights straight away, whatever the time. The times only take effect when you save.</div>
+  <div class="hint">One schedule runs every light ring. Set an off time or how long they stay on, and repeat it if you like (for example on 2 hours, every 6 hours), or have the lights follow the sun: on at sunrise, off at sunset for your ZIP code. While you set it up, the brightness slider shows on the lights straight away, whatever the time. The times only take effect when you save.</div>
   <div id="lfollow"></div><div id="lprogs"></div>
   <div class="muted" id="lprev" style="margin-top:8px"></div>
   <div class="row" style="margin-top:14px" id="lsave"><button class="primary" onclick="saveAll()">Save light schedule</button><button class="ghost" id="lcancel" style="display:none" onclick="api('/api/preview?off=1')">Stop preview</button></div></div>
@@ -309,7 +309,7 @@ function show(s){if(!BASE&&s.fw){if(!PAGEFW)PAGEFW=s.fw;else if(s.fw!==PAGEFW){l
  const lv=s.light;$('lightPct').textContent=Math.round(lv)+'%';
  $('bulb').style.background='radial-gradient(circle at 40% 35%,rgba(255,244,214,'+(0.15+lv/110)+'),rgba(217,184,106,'+(lv/160)+') 60%,transparent 75%)';
  $('bulb').style.boxShadow='0 0 '+(lv*0.6)+'px rgba(243,223,168,'+(lv/140)+')';
- $('lightMode').textContent=s.prev>=0?'Previewing the schedule at '+s.prev+'%':s.manual?'Manual at '+s.man+'%':'Following the schedule';
+ $('lightMode').textContent=s.prev>=0?'Previewing the schedule at '+s.prev+'%':s.manual?'Manual at '+s.man+'%':(s.sunOn?'Following the sun (sunrise '+s.rise+', sunset '+s.set+')':'Following the schedule');
  $('lmS').classList.toggle('on',!s.manual);$('lmM').classList.toggle('on',!!s.manual);$('manBox').style.display=s.manual?'':'none';
  if(Date.now()>MANHOLD&&document.activeElement!==$('ovr')){$('ovr').value=s.man;$('manV').textContent=s.man+'%';}
  $('lprev').innerHTML=s.prev>=0?'<b>The lights are showing '+s.prev+'% now</b> so you can judge it. Save to let the on / off times take over.':(s.manual?'The lights are on Manual (Home tab), so the schedule is paused. Saving here switches them back to the schedule.':'');
@@ -414,12 +414,16 @@ function lightEditor(p,i){
  const d=el('<div class="prog"><div class="row"><label class="switch"><input type="checkbox" '+(p.en?'checked':'')+'><i></i></label>'+
   '<span style="flex:1;font-family:Georgia,serif;font-size:17px;color:var(--gold2)">Schedule on</span><input class="nm" type="hidden" value="'+esc(p.name)+'"><button class="ghost del" onclick="delLight()">Delete</button></div>'+
   '<label>Days</label><div class="dwrap"></div>'+
+  '<label>On and off times</label><div class="seg"><button data-s="0">Clock times</button><button data-s="1">Follow the sun</button></div>'+
+  '<div class="sunwrap" style="margin-top:8px"><div class="row"><span class="muted">ZIP code</span><input class="zip" inputmode="numeric" maxlength="5" placeholder="84070" style="width:110px" value="'+esc(CFG.zip||'')+'"></div>'+
+  '<div class="hint sunst"></div></div>'+
+  '<div class="clockwrap">'+
   '<label>Lights on</label><input type="time" class="ton" value="'+p.on+'">'+
   '<label>Lights off</label><div class="seg"><button data-u="0">At a set time</button><button data-u="1">After a length of time</button></div>'+
   '<div class="offwrap" style="margin-top:8px"><input type="time" class="off" value="'+p.off+'"></div>'+
   '<div class="forwrap row" style="margin-top:8px"><span class="muted">stay on for</span><input type="number" class="for" min="1" value="'+(p.fu==1?p['for']:Math.max(1,Math.round(p['for']/60)))+'">'+unitSel('fu',[[1,'minutes'],[2,'hours']],p.fu||2)+'</div>'+
   '<label>Repeat</label><div class="seg"><button data-p="0">Once a day</button><button data-p="1">Repeat</button></div>'+
-  '<div class="lrepwrap row" style="margin-top:8px"><span class="muted">every</span><input type="number" class="ev" min="1" value="'+(p.ev?p.ev/(p.evu==1?1:60):6)+'">'+unitSel('evu',[[1,'minutes'],[2,'hours']],p.ev?p.evu:2)+'<span class="muted">through the day, starting at the on time</span></div>'+
+  '<div class="lrepwrap row" style="margin-top:8px"><span class="muted">every</span><input type="number" class="ev" min="1" value="'+(p.ev?p.ev/(p.evu==1?1:60):6)+'">'+unitSel('evu',[[1,'minutes'],[2,'hours']],p.ev?p.evu:2)+'<span class="muted">through the day, starting at the on time</span></div></div>'+
   '<label>Brightness <span class="lv">'+p.lvl+'%</span></label><input type="range" class="lvl" min="5" max="100" value="'+p.lvl+'">'+
   '<label>Transition</label><div class="seg"><button data-r="0">Instant on / off</button><button data-r="1">Dawn &amp; dusk fade</button></div>'+
   '<div class="rwrap row" style="margin-top:8px"><span class="muted">fade over</span><select class="ramp"></select><span class="muted">minutes</span></div></div>');
@@ -432,6 +436,15 @@ function lightEditor(p,i){
  let useFor=!!p.use;const usegs=d.querySelectorAll('.seg button[data-u]');
  const setU=u=>{useFor=u;usegs.forEach(b=>b.classList.toggle('on',!!+b.dataset.u===u));d.querySelector('.offwrap').style.display=u?'none':'';d.querySelector('.forwrap').style.display=u?'':'none';};
  usegs.forEach(b=>b.onclick=()=>setU(!!+b.dataset.u));setU(useFor);
+ let sun=!!CFG.sun;const ssegs=d.querySelectorAll('.seg button[data-s]');
+ const sunText=()=>{const c=CFG;let t='';
+  if(c.place&&c.rise)t='<b>'+esc(c.place)+'</b>: sunrise '+c.rise+', sunset '+c.set+' today. The times move with the seasons by themselves; the fade below runs after sunrise and before sunset.';
+  else if(c.place)t='<b>'+esc(c.place)+'</b>. Sunrise and sunset show once the tower\'s clock is set.';
+  else t='Enter your ZIP code and save. The tower looks it up once (needs home Wi-Fi), then works out sunrise and sunset itself every day.';
+  if(c.sunMsg&&!/^Found/.test(c.sunMsg))t='<b>'+esc(c.sunMsg)+'.</b> '+(c.place?'':'Until then the lights use the clock times. ')+t;
+  d.querySelector('.sunst').innerHTML=t;};
+ const setS=v=>{sun=v;ssegs.forEach(b=>b.classList.toggle('on',!!+b.dataset.s===v));d.querySelector('.sunwrap').style.display=v?'':'none';d.querySelector('.clockwrap').style.display=v?'none':'';};
+ ssegs.forEach(b=>b.onclick=()=>setS(!!+b.dataset.s));setS(sun);sunText();
  let lrep=!!p.ev;const psegs=d.querySelectorAll('.seg button[data-p]');
  const setP=r=>{lrep=r;psegs.forEach(b=>b.classList.toggle('on',!!+b.dataset.p===r));d.querySelector('.lrepwrap').style.display=r?'':'none';};
  psegs.forEach(b=>b.onclick=()=>setP(!!+b.dataset.p));setP(lrep);
@@ -439,7 +452,8 @@ function lightEditor(p,i){
   o[q+'days']=chips.mask();o[q+'on']=d.querySelector('.ton').value;o[q+'off']=d.querySelector('.off').value;
   o[q+'lvl']=d.querySelector('.lvl').value;o[q+'ramp']=fade?rs.value:0;
   o[q+'use']=useFor?1:0;o[q+'for']=d.querySelector('.for').value;o[q+'fu']=d.querySelector('.fu').value;
-  o[q+'rep']=lrep?1:0;o[q+'ev']=d.querySelector('.ev').value;o[q+'evu']=d.querySelector('.evu').value;return o;};
+  o[q+'rep']=lrep?1:0;o[q+'ev']=d.querySelector('.ev').value;o[q+'evu']=d.querySelector('.evu').value;
+  if(i===0){o.l0sun=sun?1:0;o.l0zip=d.querySelector('.zip').value.trim();}return o;};
  return d;}
 
 let WED=[],LED=[];
