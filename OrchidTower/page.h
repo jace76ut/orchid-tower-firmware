@@ -1,6 +1,8 @@
 // OrchidTower web app (served from the board). Edit freely; it is plain HTML/CSS/JS.
+// The firmware sends a compressed copy, page_gz.h. After an edit run "python3 tools/pack_page.py" to renew it. If you
+// don't, the firmware notices when it is compiled and sends this plain page instead (about 36 KB larger).
 #pragma once
-const char PAGE[] PROGMEM = R"ORCHID(<!doctype html>
+constexpr char PAGE[] PROGMEM = R"ORCHID(<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b1a13">
