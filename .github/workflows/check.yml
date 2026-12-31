@@ -5,9 +5,9 @@ name: Check firmware compiles
 on:
   push:
     branches-ignore: [main]
-    paths: ['OrchidTower/**', '.github/workflows/**']
+    paths: ['OrchidTower/**', 'tools/**', '.github/workflows/**']
   pull_request:
-    paths: ['OrchidTower/**', '.github/workflows/**']
+    paths: ['OrchidTower/**', 'tools/**', '.github/workflows/**']
   workflow_dispatch:
 
 permissions:
@@ -28,13 +28,21 @@ jobs:
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@3.3.12
 
+      - name: The compressed web page matches page.h
+        run: python3 tools/pack_page.py --check
+
+      # Same settings as build.yml, and a version of the same length, so the size is the one a release would have.
       - name: Compile
         run: |
           arduino-cli compile \
             --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB" \
+            --build-property "compiler.cpp.extra_flags=-DFW_VERSION_NUM=test.$(date -u +%m.%d).${{ github.run_number }} -DREQUIRE_PACKED_PAGE" \
             --warnings default \
             --output-dir build OrchidTower
           ls -l build
+
+      - name: Fits the update space of every tower
+        run: sh tools/check_size.sh build/OrchidTower.ino.bin
 
       - uses: actions/upload-artifact@v4
         with:

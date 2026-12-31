@@ -30,30 +30,26 @@ jobs:
         id: v
         run: echo "ver=$(date -u +%Y.%m.%d).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
+      - name: Compress the web page
+        run: python3 tools/pack_page.py
+
       - name: Compile
         run: |
           arduino-cli compile \
             --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB" \
-            --build-property "compiler.cpp.extra_flags=-DFW_VERSION_NUM=${{ steps.v.outputs.ver }}" \
+            --build-property "compiler.cpp.extra_flags=-DFW_VERSION_NUM=${{ steps.v.outputs.ver }} -DREQUIRE_PACKED_PAGE" \
             --output-dir build OrchidTower
           ls -l build
 
-      - name: Size check
+      - name: Size check (nothing is published when the file is too big for a tower's update space)
         id: size
-        run: |
-          SIZE=$(stat -c %s build/OrchidTower.ino.bin)
-          echo "bytes=$SIZE" >> "$GITHUB_OUTPUT"
-          if [ "$SIZE" -gt 1310720 ]; then
-            echo "note=Larger than 1.25 MB: towers still on the default partition scheme need one USB upload with Partition Scheme = 16M Flash (3MB APP/9.9MB FATFS)." >> "$GITHUB_OUTPUT"
-          else
-            echo "note=Fits every tower (under 1.25 MB)." >> "$GITHUB_OUTPUT"
-          fi
+        run: sh tools/check_size.sh build/OrchidTower.ino.bin
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           MSG: ${{ github.event.head_commit.message }}
         run: |
-          printf '%s\n\nSize: %s bytes. %s\n' "${MSG:-Manual build}" "${{ steps.size.outputs.bytes }}" "${{ steps.size.outputs.note }}" > notes.md
+          printf '%s\n\nSize: %s bytes. Fits every tower (under 1.25 MB).\n' "${MSG:-Manual build}" "${{ steps.size.outputs.bytes }}" > notes.md
           gh release create "v${{ steps.v.outputs.ver }}" build/OrchidTower.ino.bin \
             --title "Firmware ${{ steps.v.outputs.ver }}" --notes-file notes.md --latest
