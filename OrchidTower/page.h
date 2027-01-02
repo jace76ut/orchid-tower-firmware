@@ -104,16 +104,20 @@ table.cal{width:100%;border-collapse:collapse;font-size:13.5px;margin-top:8px} t
 .toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#1d3b2c;border:1px solid var(--gold);color:var(--gold2);padding:10px 16px;border-radius:14px;opacity:0;transition:.3s;z-index:9}
 .toast.on{opacity:1}
 hr{border:0;border-top:1px solid var(--line);margin:14px 0}
-.unsaved{display:none;position:fixed;left:0;right:0;top:0;z-index:6;padding:calc(9px + env(safe-area-inset-top)) 16px 9px;background:var(--warn);color:#1b1408;box-shadow:0 6px 18px rgba(0,0,0,.45)}
-.unsaved.on{display:block;animation:fade .25s}
-.unsaved div{display:flex;align-items:center;gap:12px;max-width:528px;margin:0 auto;font-size:13.5px;line-height:1.35}
-.unsaved span{flex:1} .unsaved b{display:block;font-size:15px}
-.unsaved button{background:#12281d;border:0;font-weight:600;flex:none}
+.bars{position:fixed;left:0;right:0;top:0;z-index:6;box-shadow:0 6px 18px rgba(0,0,0,.45)}
+.bar{display:none;padding:calc(9px + env(safe-area-inset-top)) 16px 9px;background:var(--warn);color:#1b1408}
+.bar.on{display:block;animation:fade .25s} .hand.on+.bar{padding-top:9px}
+.bar div{display:flex;align-items:center;gap:12px;max-width:528px;margin:0 auto;font-size:13.5px;line-height:1.35}
+.bar span{flex:1} .bar b{display:block;font-size:15px}
+.bar button{background:#12281d;border:0;font-weight:600;flex:none}
+.hand{background:#5d2a4b;color:#f8e6f0} .hand button{background:var(--orchid2);color:#2a0f20}
+body{overflow-anchor:none}
 </style></head><body>
 <svg class="leaves" viewBox="0 0 400 800" preserveAspectRatio="xMidYMid slice"><g fill="none" stroke="#7fbf8f" stroke-width="1.2">
 <path d="M-20 700 C 80 600, 120 520, 90 400 C 160 500, 150 620, 60 760"/><path d="M420 120 C 330 180, 300 260, 330 380 C 260 300, 270 190, 360 80"/>
 <path d="M430 640 C 340 600, 270 640, 240 760"/><path d="M-30 160 C 40 200, 70 260, 60 330"/></g></svg>
-<div class="unsaved" id="unsaved" role="status"><div><span><b id="unsavedT"></b>Changes won't take effect until you save.</span><button onclick="saveAll()">Save</button></div></div>
+<div class="bars"><div class="bar hand" id="hand" role="status"><div><span><b id="handT"></b><i id="handU" style="font-style:normal"></i></span><button onclick="setLightMode('schedule')">Back to schedule</button></div></div>
+<div class="bar" id="unsaved" role="status"><div><span><b id="unsavedT"></b>Changes won't take effect until you save.</span><button onclick="saveAll()">Save</button></div></div></div>
 <main>
 <header>
  <svg width="52" height="52" viewBox="0 0 64 64"><g transform="translate(32 30)">
@@ -141,12 +145,14 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
   <div class="hint">Runs once for as long as you set, with no time limit. Keep an eye on the reservoir estimate; Stop ends it early.</div></div>
  <div class="card"><h2>Canopy light <small id="lightSub"></small></h2>
   <div class="glow"><div class="bulb" id="bulb"></div><div style="flex:1"><div class="big" id="lightPct">&ndash;</div><div class="muted" id="lightMode"></div></div></div>
-  <div class="seg" style="margin-top:12px"><button id="lmS" onclick="setLightMode('schedule')">Schedule</button><button id="lmM" onclick="setLightMode('manual')">Manual</button></div>
+  <div class="seg" style="margin-top:12px"><button id="lmS" onclick="setLightMode('schedule')">Automatic</button><button id="lmM" onclick="setLightMode('manual')">By hand</button></div>
   <div id="manBox" style="display:none;margin-top:10px">
    <label>Brightness <b id="manV"></b></label>
    <input type="range" min="0" max="100" id="ovr" oninput="manSet(this.value)">
    <div class="row" style="margin-top:8px"><button onclick="manSet(0,1)">Off</button><button onclick="manSet(25,1)">25%</button><button onclick="manSet(50,1)">50%</button><button class="primary" onclick="manSet(100,1)">Full</button></div>
-   <div class="hint">Manual stays on until you switch back to Schedule.</div></div></div>
+   <div id="keepBox"><label>How long it stays like this</label>
+   <div class="seg"><button id="hkE" onclick="setKeep(0)">Ends by itself</button><button id="hkK" onclick="setKeep(1)">Keep until I change it</button></div></div>
+   <div class="hint" id="handH"></div></div></div>
  <div class="card"><h2>Nourish <small id="fertSub"></small></h2>
   <div id="fertText" class="muted"></div>
   <div class="row" style="margin-top:10px"><button class="orchid" id="fedBtn" onclick="fed()">Fed today</button></div></div>
@@ -168,7 +174,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
   <div class="hint">One schedule runs every light ring. Set an off time or how long they stay on, and repeat it if you like (for example on 2 hours, every 6 hours), or have the lights follow the sun: on at sunrise, off at sunset for your ZIP code. While you set it up, the brightness slider shows on the lights straight away, whatever the time. The times only take effect when you save.</div>
   <div id="lfollow"></div><div id="lprogs"></div>
   <div class="muted" id="lprev" style="margin-top:8px"></div>
-  <div class="row" style="margin-top:14px" id="lsave"><button class="primary" onclick="saveAll()">Save light schedule</button><button class="ghost" id="lcancel" style="display:none" onclick="api('/api/preview?off=1')">Stop preview</button></div></div>
+  <div class="row" style="margin-top:14px" id="lsave"><button class="primary" onclick="saveAll(1)">Save light schedule</button><button class="ghost" id="lcancel" style="display:none" onclick="api('/api/preview?off=1')">Stop preview</button></div></div>
 </section>
 
 <!-- ============ CARE ============ -->
@@ -193,7 +199,7 @@ hr{border:0;border-top:1px solid var(--line);margin:14px 0}
 <!-- ============ SETUP ============ -->
 <section class="tab" id="t-setup">
  <div class="card"><h2>Test the wiring</h2>
-  <div class="hint">Plain on / off, no schedules or fades. The pump test stops by itself after 60 s. The light buttons switch the lights to Manual (Home tab) until you put them back on Schedule.</div>
+  <div class="hint">Plain on / off, no schedules or fades. The pump test stops by itself after 60 s. The light buttons set the lights by hand; the bar at the top says until when, and its Back to schedule button ends it sooner.</div>
   <div class="row" style="margin-top:10px"><b style="width:64px">Pump</b><button class="primary" id="tpOn" onclick="test('pump',1)">ON</button><button id="tpOff" onclick="test('pump',0)">OFF</button><span class="pill" id="tPump">&ndash;</span></div>
   <div class="row" style="margin-top:10px"><b style="width:64px">Lights</b><button class="primary" id="tlOn" onclick="test('light',1)">ON</button><button id="tlOff" onclick="test('light',0)">OFF</button><span class="pill" id="tLight">&ndash;</span></div>
   <label>Light dimmer <span id="tdimV"></span></label><input type="range" min="0" max="100" value="100" id="tdim" oninput="dimTest(this.value)">
@@ -276,7 +282,22 @@ function fed(){api('/api/fed');toast('Noted in the journal');}
 let DIMT=0,PRVT=0,MANT=0,MANHOLD=0;
 function dimTest(v){$('tdimV').textContent=v+'%';clearTimeout(DIMT);DIMT=setTimeout(()=>api('/api/test?dev=light&v='+v),120);}
 function previewLight(v){clearTimeout(PRVT);PRVT=setTimeout(()=>api('/api/preview?v='+v),120);}
-function setLightMode(m){api('/api/light?mode='+m);toast(m==='manual'?'Manual control':'Following the schedule');}
+function setLightMode(m){api('/api/light?mode='+m);toast(m==='manual'?'Lights set by hand':'Following the schedule');}
+function setKeep(k){api('/api/light?mode=manual&keep='+k);}
+// By hand ends at the schedule's next change, worked out by the tower. handEnds: "sunrise at 7:51 AM" in the tower's time, or ''
+function handEnds(s){if(!s.manEnd||!s.tv||s.manKeep)return '';
+ const f=o=>new Date((s.manEnd+s.manOff*60)*1000).toLocaleString([],Object.assign({timeZone:'UTC'},o));
+ return ['','your on time','your off time','sunrise','sunset'][s.manKind]+(s.manEnd-s.now>86400?' on '+f({weekday:'long'}):'')+' at '+f({hour:'numeric',minute:'2-digit'});}
+function handNever(s){return s.manEnd===undefined||s.manKeep?'':!s.tv?'Ends at the next light time, once the tower knows what time it is.':
+ s.manKind===5?'The light schedule is off, so this stays until you change it.':s.manKind===6?'No light days are switched on, so this stays until you change it.':'Ends at the next light time.';}
+let BARH=0;
+function handBar(s){const on=!!s.manual,b=$('hand'),e=handEnds(s),n=handNever(s),set=(id,t)=>{if($(id).textContent!==t)$(id).textContent=t;};
+ if(on){set('handT',s.prev>=0?'Lights are set by hand':s.man?'Lights are on by hand at '+s.man+'%':'Lights are off by hand');
+  set('handU',e?'Until '+e+'.':n||'Kept until you change it.');
+  set('handH',e?'Stays until '+e+', then the schedule takes over again.':n||'Stays like this, past your light times, until you tap Automatic or Back to schedule.');}
+ $('keepBox').style.display=s.manEnd===undefined||s.manKind>4?'none':'';$('hkE').classList.toggle('on',!s.manKeep);$('hkK').classList.toggle('on',!!s.manKeep);   // nothing to choose when no light time is coming, or on older firmware
+ b.classList.toggle('on',on);const h=on?b.offsetHeight:0;   // make room for it, without moving what is on the screen
+ if(h!==BARH){const d=h-BARH,y=scrollY;BARH=h;document.body.style.paddingTop=h?h+'px':'';if(y>0)scrollTo(0,y+d);}}
 function manSet(v,now){$('manV').textContent=v+'%';$('ovr').value=v;MANHOLD=Date.now()+1500;clearTimeout(MANT);MANT=setTimeout(()=>api('/api/light?mode=manual&v='+v),now?0:120);}
 function test(d,on){api('/api/test?dev='+d+'&on='+on);
  toast((d==='pump'?'Pump ':'Lights ')+(on?'ON':'OFF'));}
@@ -317,11 +338,11 @@ function show(s){if(!BASE&&s.fw){if(!PAGEFW)PAGEFW=s.fw;else if(s.fw!==PAGEFW){l
  const lv=s.light;$('lightPct').textContent=Math.round(lv)+'%';
  $('bulb').style.background='radial-gradient(circle at 40% 35%,rgba(255,244,214,'+(0.15+lv/110)+'),rgba(217,184,106,'+(lv/160)+') 60%,transparent 75%)';
  $('bulb').style.boxShadow='0 0 '+(lv*0.6)+'px rgba(243,223,168,'+(lv/140)+')';
- $('lightMode').textContent=s.prev>=0?'Previewing the schedule at '+s.prev+'%':s.manual?'Manual at '+s.man+'%':(s.sunOn?'Following the sun (sunrise '+s.rise+', sunset '+s.set+')':'Following the schedule');
+ $('lightMode').textContent=s.prev>=0?'Previewing the schedule at '+s.prev+'%':s.manual?'Set by hand':(s.sunOn?'Following the sun (sunrise '+s.rise+', sunset '+s.set+')':'Following the schedule');
  $('lmS').classList.toggle('on',!s.manual);$('lmM').classList.toggle('on',!!s.manual);$('manBox').style.display=s.manual?'':'none';
  if(Date.now()>MANHOLD&&document.activeElement!==$('ovr')){$('ovr').value=s.man;$('manV').textContent=s.man+'%';}
- $('lprev').innerHTML=s.prev>=0?'<b>The lights are showing '+s.prev+'% now</b> so you can judge it. Save to let the on / off times take over.':(s.manual?'The lights are on Manual (Home tab), so the schedule is paused. Saving here switches them back to the schedule.':'');
- $('lcancel').style.display=s.prev>=0?'':'none';
+ $('lprev').innerHTML=s.prev>=0?'<b>The lights are showing '+s.prev+'% now</b> so you can judge it. Save to let the on / off times take over.':(s.manual?'The lights are set by hand right now, so the schedule is waiting. Saving here puts them back on the schedule.':'');
+ $('lcancel').style.display=s.prev>=0?'':'none';handBar(s);
  // feeding
  let ft='';const due=CFG&&CFG.fertEn&&s.fertIn<=0;
  if(!CFG||!CFG.fertEn)ft='Reminders are off (Care tab).';
@@ -497,7 +518,7 @@ function delWater(i){const n=CFG.w[i].name||('Program '+(i+1));if(!confirm('Dele
  saveRaw(o,'Rain program deleted',WED[i]);}
 function delLight(){if(!confirm('Delete the light schedule? The lights stop following any times until you set a new one.'))return;
  saveRaw({l0en:0,l0name:'Lights',l0days:127,l0on:'07:00',l0off:'19:00',l0lvl:80,l0ramp:30},'Light schedule deleted',LED[0]);}
-async function saveAll(){const o={},sent=[...WED,...LED].map(e=>{Object.assign(o,e.collect());return [e,snap(e)];});
+async function saveAll(go){const o=go?{l0go:1}:{},sent=[...WED,...LED].map(e=>{Object.assign(o,e.collect());return [e,snap(e)];});
  ['tank','flow','evap','evapRun','low','fertDays','flush'].forEach(k=>o[k]=$('c-'+k).value);o.fertEn=$('c-fertEn').checked?1:0;o.tz=$('c-tz').value;
  try{const r=await fetch(BASE+'/api/save',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o)});
   if(!r.ok)throw r;const c=await r.json();sent.forEach(([e,b])=>e.base=b);render(c,true);mark(true);toast('Saved');refresh();}catch(e){mark(false);toast('Could not save');}}

@@ -8,6 +8,8 @@
   * Light schedule: one master schedule for all light rings - on time, off time or "on for" minutes / hours,
     optional repeat every N minutes / hours, days, brightness, instant or dawn/dusk fade.
     Or "follow the sun": on at sunrise, off at sunset for a ZIP code (looked up online once, then worked out on the tower each day).
+  * Lights set by hand go back to the schedule by themselves at its next on or off time (or sunrise / sunset), unless
+    "Keep until I change it" is chosen. The end time is kept in flash, so it also counts across a restart or a power cut.
   * Water-remaining estimate: evaporation only (the tower recirculates, so pumping uses no water by itself):
     one rate while the pump is idle (mL/day) and one while it runs (mL/hour).
   * Fertilizer reminders with a periodic flush / fresh-water reminder.
@@ -113,7 +115,14 @@ uint16_t towerH10 = 0;          // height from the pump to the top of the cap, t
 struct CalPt { uint8_t p; uint16_t h10; };          // measured: at p % the water rose h10/10 inches
 CalPt cal[11]; uint8_t calN = 0;
 bool softStarting = false;
-bool manualMode = false; uint8_t manualLevel = 100;      // Manual: lights stay at this level until switched back to Schedule (kept through restarts)
+bool manualMode = false; uint8_t manualLevel = 100;      // By hand: lights stay at this level until handEnd, or until switched back (kept through restarts)
+// When the by-hand setting ends. until = the schedule's next change (0 = nothing ends it, see kind); keep = "Keep until I change it".
+// HE_NOCLOCK: not worked out yet; that happens as soon as the clock is set (also for a tower that was on the older, endless Manual).
+enum { HE_NOCLOCK = 0, HE_ON, HE_OFF, HE_SUNRISE, HE_SUNSET, HE_SCHEDOFF, HE_NODAYS };
+struct HandEnd { uint32_t until; uint8_t kind, keep; };
+HandEnd handEnd = { 0, HE_NOCLOCK, 0 };
+uint32_t nextLightChange(uint8_t& kind);
+void setManual(bool m, int lvl, int keep = -1, const String& note = "");   // keep: 1 / 0, or -1 = as it was
 int previewLevel = -1; uint32_t previewUntilMs = 0;       // shown while editing the schedule, ends on save / stop / leaving the tab
 float lightNow = 0;                                       // % actually output
 float lightDutyPct = 0;                                   // PWM duty sent to the light switch (after the brightness curve)
@@ -321,14 +330,31 @@ void pumpStop(bool early) {
   saveTank();
   addLog(early ? "Water stopped early: " + pumpWhy + ", after " + fmtDur((uint32_t)ran) : "Water off: " + pumpWhy + " finished (" + fmtDur((uint32_t)(ran + 0.5f)) + ")");
 }
-void setManual(bool m, int lvl) {
+void handPlan(uint8_t keep) {                        // work out when the by-hand setting ends, and remember it
+  HandEnd h = { 0, HE_NOCLOCK, keep };
+  if (manualMode && !keep && timeValid()) h.until = nextLightChange(h.kind);
+  if (h.until == handEnd.until && h.kind == handEnd.kind && h.keep == handEnd.keep) return;
+  handEnd = h; prefs.putBytes("lhand", &handEnd, sizeof(handEnd));
+}
+String handWhen() {                                  // for the journal: "until sunrise (Sat 07:51)"
+  if (handEnd.keep) return "until changed";
+  if (!handEnd.until) return handEnd.kind == HE_NOCLOCK ? "until the next light time" : "until changed (no light time is coming up)";
+  const char* n[] = { "", "the on time", "the off time", "sunrise", "sunset" };
+  time_t u = handEnd.until; tm t; localtime_r(&u, &t); char b[12]; strftime(b, sizeof b, "%a %H:%M", &t);
+  return String("until ") + n[handEnd.kind] + " (" + b + ")";
+}
+void setManual(bool m, int lvl, int keep, const String& note) {
   bool was = manualMode; manualMode = m; if (lvl >= 0) manualLevel = constrain(lvl, 0, 100);
   if (prefs.getUChar("lman", 255) != (uint8_t)manualMode) prefs.putUChar("lman", manualMode);
   if (prefs.getUChar("llvl", 255) != manualLevel) prefs.putUChar("llvl", manualLevel);
-  if (was != manualMode) addLog(manualMode ? "Lights on manual" : "Lights following the schedule");
+  uint8_t kept = was ? handEnd.keep : 0; handPlan(!m ? 0 : keep < 0 ? kept : keep ? 1 : 0);
+  if (was != manualMode) addLog(manualMode ? "Lights set by hand, " + handWhen() : note.length() ? note : String("Lights following the schedule"));
+  else if (manualMode && kept != handEnd.keep) addLog("Lights stay as set by hand, " + handWhen());
 }
 void loadPumpCfg() {
   manualMode = prefs.getUChar("lman", 0) == 1; manualLevel = prefs.getUChar("llvl", 100); if (manualLevel > 100) manualLevel = 100;
+  if (prefs.getBytesLength("lhand") == sizeof(handEnd)) prefs.getBytes("lhand", &handEnd, sizeof(handEnd));
+  if (handEnd.kind > HE_NODAYS) handEnd = { 0, HE_NOCLOCK, 0 };
   pumpPct = 100;   // speed control removed: this brushless pump ignores PWM, so always run full power
   towerH10 = prefs.getUShort("towerH10", 0);
   evapRunMlH = prefs.getUShort("evapRunH", EVAP_RUN_DEFAULT);
@@ -374,18 +400,19 @@ float sunUtcHours(int doy, float lat, float lon, bool rise) {
   float T = H + RA - 0.06571f * t - 6.622f;
   return fmodf(T - lngH + 48.0f, 24.0f);
 }
-int utcOffsetMin() {                              // local time minus UTC right now, minutes (follows daylight saving)
-  time_t n = time(nullptr); tm l, g; localtime_r(&n, &l); gmtime_r(&n, &g);
-  int dd = l.tm_yday - g.tm_yday; if (dd > 1) dd = -1; else if (dd < -1) dd = 1;
-  return dd * 1440 + (l.tm_hour - g.tm_hour) * 60 + (l.tm_min - g.tm_min);
+bool sunTimes(tm d, int& rise, int& set) {       // sunrise / sunset on that day, in local minutes after midnight (-1 = none)
+  rise = set = -1; if (!sunLocOK()) return false;
+  d.tm_hour = 12; d.tm_min = 0; d.tm_sec = 0; d.tm_isdst = -1;      // noon's offset is right on the days the clocks change, too
+  int off = localOffMin(mktime(&d));
+  float r = sunUtcHours(d.tm_yday + 1, sunLat, sunLon, true), st = sunUtcHours(d.tm_yday + 1, sunLat, sunLon, false);
+  if (r >= 0) rise = ((int)lroundf(r * 60) + off + 2880) % 1440;
+  if (st >= 0) set = ((int)lroundf(st * 60) + off + 2880) % 1440;
+  return rise >= 0 && set > rise;
 }
 void updateSun() {                                // works out today's sunrise / sunset once a day
   if (!timeValid() || !sunLocOK()) { sunRise = sunSet = -1; return; }
   tm t = localNow(); if (t.tm_yday == sunDay) return;
-  sunDay = t.tm_yday; int off = utcOffsetMin();
-  float r = sunUtcHours(t.tm_yday + 1, sunLat, sunLon, true), st = sunUtcHours(t.tm_yday + 1, sunLat, sunLon, false);
-  sunRise = r < 0 ? -1 : ((int)lroundf(r * 60) + off + 2880) % 1440;
-  sunSet = st < 0 ? -1 : ((int)lroundf(st * 60) + off + 2880) % 1440;
+  sunDay = t.tm_yday; sunTimes(t, sunRise, sunSet);
 }
 bool sunActive() { updateSun(); return sunMode && sunRise >= 0 && sunSet > sunRise; }
 bool zipLookup(const String& zip) {               // ZIP -> latitude / longitude / place name, once, over home Wi-Fi
@@ -407,8 +434,9 @@ int lightDur(const LightProg& p) {                // minutes the lights stay on 
   if (p.useFor) return p.onFor ? p.onFor : 1;
   int dur = ((int)p.off - (int)p.on + 1440) % 1440; return dur == 0 ? 1440 : dur;
 }
+int lightReps(const LightProg& p) { return p.every ? 1439 / p.every + 1 : 1; }   // repeats fit in the 24 hours from the on time
 float progFactor(const LightProg& p, float m, const tm& today, const tm& yday) {
-  int dur = lightDur(p), reps = p.every ? (1439 / p.every) + 1 : 1;   // repeats fit in the 24 hours from the on time
+  int dur = lightDur(p), reps = lightReps(p);
   float best = 0;
   for (int k = 0; k < 2; k++) {
     const tm& d = k == 0 ? today : yday;
@@ -435,6 +463,38 @@ float scheduledLight() {
     else lv = progFactor(cfg.l[0], m, t, y);                // clock times (also the fallback until a ZIP code is found)
   }
   return lv;
+}
+// The schedule's next change after now: an on time, or an off time that really switches the lights off (not one that falls
+// inside another on period). Counted in clock minutes from today's midnight, the same way scheduledLight() does, so a
+// by-hand setting that ends here hands over exactly when the schedule moves. Returns 0 when no change is coming.
+uint32_t nextLightChange(uint8_t& kind) {
+  if (!cfg.l[0].en) { kind = HE_SCHEDOFF; return 0; }
+  time_t n = time(nullptr); tm t; localtime_r(&n, &t);
+  const int m0 = t.tm_hour * 60 + t.tm_min;
+  auto at = [&](int m) -> uint32_t {
+    tm d = t; d.tm_mday += m / 1440; d.tm_hour = m % 1440 / 60; d.tm_min = m % 60; d.tm_sec = 0; d.tm_isdst = -1;
+    time_t u = mktime(&d);
+    auto minuteOf = [](time_t x) { tm l; localtime_r(&x, &l); return l.tm_hour * 60 + l.tm_min; };
+    if (u - 3600 > n && minuteOf(u - 3600) == m % 1440) u -= 3600;      // clocks go back: that time comes twice, take the first
+    else if (minuteOf(u) != m % 1440) u += (minuteOf(u) < m % 1440 ? 3600 : 0) - m % 60 * 60;   // clocks go forward: skipped, so the moment they do
+    return (uint32_t)u;
+  };
+  int onUntil = -1; bool onSun = false;                     // end of the on period(s) we are in now
+  for (int k = -1; k <= 7; k++) {
+    tm d = t; d.tm_mday += k; d.tm_hour = 12; d.tm_isdst = -1; mktime(&d);
+    if (!(cfg.l[0].days & (1 << d.tm_wday))) continue;
+    LightProg p = cfg.l[0]; int rise, set; bool sun = sunMode && sunTimes(d, rise, set);
+    if (sun) { p.on = rise; p.off = set; p.useFor = 0; p.every = 0; }
+    int dur = lightDur(p), reps = lightReps(p);
+    for (int r = 0; r < reps; r++) {                        // start times come up in order, so the first one ahead decides
+      int s = k * 1440 + p.on + r * p.every;
+      if (s <= m0) { int e = min(s + dur, (k + 2) * 1440); if (e > onUntil) { onUntil = e; onSun = sun; } continue; }
+      if (onUntil > m0 && onUntil < s) { kind = onSun ? HE_SUNSET : HE_OFF; return at(onUntil); }
+      kind = sun ? HE_SUNRISE : HE_ON; return at(s);
+    }
+  }
+  if (onUntil > m0) { kind = onSun ? HE_SUNSET : HE_OFF; return at(onUntil); }
+  kind = HE_NODAYS; return 0;
 }
 void outputLight(float pct) {
   lightNow = pct;
@@ -543,7 +603,7 @@ String stateJson() {
   uint32_t ranMs = (uint32_t)(millis() - pumpStartMs);
   uint32_t left = pumpOn ? (pumpDurMs - (ranMs < pumpDurMs ? ranMs : pumpDurMs)) / 1000 + 1 : 0;
   j += ",\"pumpPctNow\":" + String(pumpOn ? (softStarting ? 100 : pumpRunPct) : 0) + ",\"pump\":" + String(pumpOn ? 1 : 0) + ",\"left\":" + left + ",\"why\":" + jstr(pumpWhy.c_str());
-  j += ",\"light\":" + String(lightNow, 1) + ",\"sched\":" + String(scheduledLight(), 1) + ",\"manual\":" + String(manualMode ? 1 : 0) + ",\"man\":" + manualLevel + ",\"prev\":" + previewLevel + ",\"duty\":" + String(lightDutyPct, 1);
+  j += ",\"light\":" + String(lightNow, 1) + ",\"sched\":" + String(scheduledLight(), 1) + ",\"manual\":" + String(manualMode ? 1 : 0) + ",\"man\":" + manualLevel + ",\"manKeep\":" + handEnd.keep + ",\"manEnd\":" + handEnd.until + ",\"manKind\":" + handEnd.kind + ",\"manOff\":" + localOffMin(handEnd.until) + ",\"prev\":" + previewLevel + ",\"duty\":" + String(lightDutyPct, 1);
   j += ",\"sunOn\":" + String(cfg.l[0].en && sunActive() ? 1 : 0) + ",\"rise\":\"" + (sunRise >= 0 ? hm(sunRise) : String("")) + "\",\"set\":\"" + (sunSet >= 0 ? hm(sunSet) : String("")) + "\"";
   float use = dailyUseMl();
   j += ",\"ml\":" + String((int)tankNowMl()) + ",\"pct\":" + String(tankPct(), 1) + ",\"daysLeft\":" + String(use > 0 ? tankNowMl() / use : 999, 1) + ",\"use\":" + String((int)use);
@@ -610,7 +670,7 @@ void sendLogMonth() {
 void sendJ(const String& s) { server.sendHeader("Access-Control-Allow-Origin", "*"); server.sendHeader("Cache-Control", "no-store"); server.send(200, "application/json", s); }
 void sendState() { sendJ(stateJson()); }
 void handleSave() {
-  Config before = cfg; uint16_t evRunBefore = evapRunMlH;
+  Config before = cfg; uint16_t evRunBefore = evapRunMlH; uint8_t sunBefore = sunMode; float latBefore = sunLat, lonBefore = sunLon;
   tm today = localNow(); int32_t dn = timeValid() ? dayNum(today) : 0;
   for (int i = 0; i < 3; i++) {
     String p = "w" + String(i); if (!server.hasArg(p + "en") || followW.length()) continue;
@@ -658,7 +718,6 @@ void handleSave() {
     }
   }
   cfg.l[1].en = 0;                                       // single master schedule
-  if (lightSaved) { previewLevel = -1; setManual(false, -1); }      // saving the schedule ends the preview; the lights follow it now
   if (server.hasArg("tank")) {
     cfg.tankMl = constrain(server.arg("tank").toInt(), 100, 100000); cfg.flowMlMin = constrain(server.arg("flow").toInt(), 50, 20000);
     cfg.evapMlDay = constrain(server.arg("evap").toInt(), 0, 5000);
@@ -674,12 +733,19 @@ void handleSave() {
     strcpy(cfg.tz, server.arg("tz").c_str()); setenv("TZ", cfg.tz, 1); tzset();
   }
   saveCfg(); saveTank(); lastMinuteKey = -1;
+  bool lightChanged = memcmp(&before.l[0], &cfg.l[0], sizeof cfg.l[0]) || sunBefore != sunMode || latBefore != sunLat || lonBefore != sunLon;
+  bool tzChanged = strcmp(before.tz, cfg.tz); if (tzChanged) sunDay = -1;
+  if (lightSaved) previewLevel = -1;                     // saving ends the preview
+  // A changed light schedule, or the Light tab's own Save button (l0go), puts the lights back on the schedule. Saving
+  // something else (rain, care, time zone) leaves a by-hand setting alone.
+  if (manualMode && lightSaved && (lightChanged || server.arg("l0go") == "1")) setManual(false, -1);
+  else if (manualMode && tzChanged) handPlan(handEnd.keep);
   String what; auto part = [&](const char* s) { if (what.length()) what += ", "; what += s; };
   if (memcmp(before.w, cfg.w, sizeof cfg.w)) part("rain programs");
   if (memcmp(&before.l[0], &cfg.l[0], sizeof cfg.l[0])) part("light schedule");
   if (before.tankMl != cfg.tankMl || before.flowMlMin != cfg.flowMlMin || before.evapMlDay != cfg.evapMlDay || evRunBefore != evapRunMlH || before.lowPct != cfg.lowPct) part("reservoir");
   if (before.fertEn != cfg.fertEn || before.fertDays != cfg.fertDays || before.flushEvery != cfg.flushEvery) part("feeding");
-  if (strcmp(before.tz, cfg.tz)) part("time zone");
+  if (tzChanged) part("time zone");
   addLog(what.length() ? "Settings saved: " + what : String("Settings saved (no changes)"));
   sendJ(configJson());
 }
@@ -710,7 +776,7 @@ void scanPeers() {
 void syncFollow() {
   lastSyncMs = millis();
   if (!followW.length() && !followL.length()) { syncStatus = ""; return; }
-  bool changed = false; String st; Config before = cfg;
+  bool changed = false, sunChanged = false; String st; Config before = cfg;
   const String* who[2] = { &followW, &followL };
   for (int part = 0; part < 2; part++) {
     const String& h = *who[part]; if (!h.length()) continue;
@@ -740,7 +806,7 @@ void syncFollow() {
           bool locNew = got >= 15 && !(sla == 0 && slo == 0) && !sunLocOK();
           if ((uint8_t)(sun == 1) != sunMode || locNew) {
             sunMode = sun == 1; if (locNew) { sunLat = sla; sunLon = slo; sunPlace = "same as " + peerName(h); sunZip = ""; }
-            saveSun(); addLog(sunMode ? "Lights follow the sun, copied from " + peerName(h) : "Lights back on clock times, copied from " + peerName(h));
+            sunChanged = true; saveSun(); addLog(sunMode ? "Lights follow the sun, copied from " + peerName(h) : "Lights back on clock times, copied from " + peerName(h));
           }
         }
         if (got >= 7 && i >= 0 && i < 2) {
@@ -761,6 +827,7 @@ void syncFollow() {
     if (memcmp(before.l, cfg.l, sizeof cfg.l)) { if (what.length()) what += ", "; what += "light schedule copied from " + peerName(followL); }
     if (what.length()) { what[0] = toupper(what[0]); addLog(what); }
   }
+  if (manualMode && (sunChanged || memcmp(before.l, cfg.l, sizeof cfg.l))) handPlan(handEnd.keep);   // the next light time may have moved
   syncStatus = st;
 }
 String towersJson() {
@@ -818,9 +885,9 @@ void setupWeb() {
   server.on("/api/save", HTTP_POST, handleSave);
   server.on("/api/pump", []() { long s = server.arg("s").toInt(); if (s > 0) pumpStart((uint32_t)s, "Hand watering"); sendState(); });
   server.on("/api/stop", []() { pumpStop(true); sendState(); });
-  server.on("/api/light", []() {                     // manual control: ?mode=schedule | ?mode=manual[&v=0..100] | ?v=0..100 (manual)
+  server.on("/api/light", []() {                     // ?mode=schedule | ?mode=manual[&v=0..100][&keep=0|1] | ?v=0..100 (by hand)
     if (server.arg("mode") == "schedule") setManual(false, -1);
-    else setManual(true, server.hasArg("v") ? server.arg("v").toInt() : -1);
+    else setManual(true, server.hasArg("v") ? server.arg("v").toInt() : -1, server.hasArg("keep") ? server.arg("keep") == "1" : -1);
     if (manualMode && previewLevel < 0) outputLight(manualLevel);   // jump straight there
     sendState();
   });
@@ -880,7 +947,7 @@ void setupWeb() {
       else pumpStop(true);
     }
     if (dev == "light") {
-      setManual(true, server.hasArg("v") ? server.arg("v").toInt() : (on ? 100 : 0));        // same as the manual control
+      setManual(true, server.hasArg("v") ? server.arg("v").toInt() : (on ? 100 : 0));        // same as setting them by hand
       previewLevel = -1; outputLight(manualLevel);
     }
     sendState();
@@ -1003,6 +1070,13 @@ void loop() {
   static uint32_t lastLight = 0;
   if (ms - lastLight >= 200) {                                      // smooth glide toward the target
     lastLight = ms;
+    if (manualMode && !handEnd.keep && timeValid()) {               // by hand: hand back to the schedule when its next change comes
+      uint32_t now = time(nullptr);
+      if (handEnd.kind == HE_NOCLOCK) { handPlan(0); addLog("Lights stay as set by hand, " + handWhen()); }
+      else if (handEnd.until && now >= handEnd.until)
+        setManual(false, -1, -1, now - handEnd.until > 120 ? "Lights on schedule: by-hand time ended while the power was off"
+                                                           : "Lights back on the schedule by themselves");
+    }
     bool hand = previewLevel >= 0 || manualMode;
     float target = previewLevel >= 0 ? previewLevel : manualMode ? manualLevel : scheduledLight();
     float step = hand ? 100.0f : 2.0f;                              // by hand: jump; schedule: glide 2 % per 200 ms
@@ -1015,7 +1089,7 @@ void loop() {
       int16_t lv = target <= 0.5f ? 0 : manualMode ? manualLevel : cfg.l[0].level;
       if (lv != seenLv) { seenLv = lv; seenMs = ms; }
       if (lv != loggedLv && (!manualMode || ms - seenMs >= 3000)) {
-        String src = manualMode ? "manual" : "schedule";
+        String src = manualMode ? "by hand" : "schedule";
         if (loggedLv < 0) addLog(lv ? "Lights on at start (" + src + ", " + lv + "%)" : "Lights off at start (" + src + ")");
         else if (!lv) addLog("Lights off (" + src + ")");
         else if (!loggedLv) addLog("Lights on (" + src + ", " + lv + "%)");
