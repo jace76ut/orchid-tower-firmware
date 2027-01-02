@@ -104,10 +104,16 @@ table.cal{width:100%;border-collapse:collapse;font-size:13.5px;margin-top:8px} t
 .toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#1d3b2c;border:1px solid var(--gold);color:var(--gold2);padding:10px 16px;border-radius:14px;opacity:0;transition:.3s;z-index:9}
 .toast.on{opacity:1}
 hr{border:0;border-top:1px solid var(--line);margin:14px 0}
+.unsaved{display:none;position:fixed;left:0;right:0;top:0;z-index:6;padding:calc(9px + env(safe-area-inset-top)) 16px 9px;background:var(--warn);color:#1b1408;box-shadow:0 6px 18px rgba(0,0,0,.45)}
+.unsaved.on{display:block;animation:fade .25s}
+.unsaved div{display:flex;align-items:center;gap:12px;max-width:528px;margin:0 auto;font-size:13.5px;line-height:1.35}
+.unsaved span{flex:1} .unsaved b{display:block;font-size:15px}
+.unsaved button{background:#12281d;border:0;font-weight:600;flex:none}
 </style></head><body>
 <svg class="leaves" viewBox="0 0 400 800" preserveAspectRatio="xMidYMid slice"><g fill="none" stroke="#7fbf8f" stroke-width="1.2">
 <path d="M-20 700 C 80 600, 120 520, 90 400 C 160 500, 150 620, 60 760"/><path d="M420 120 C 330 180, 300 260, 330 380 C 260 300, 270 190, 360 80"/>
 <path d="M430 640 C 340 600, 270 640, 240 760"/><path d="M-30 160 C 40 200, 70 260, 60 330"/></g></svg>
+<div class="unsaved" id="unsaved" role="status"><div><span><b id="unsavedT"></b>Changes won't take effect until you save.</span><button onclick="saveAll()">Save</button></div></div>
 <main>
 <header>
  <svg width="52" height="52" viewBox="0 0 64 64"><g transform="translate(32 30)">
@@ -275,7 +281,7 @@ function manSet(v,now){$('manV').textContent=v+'%';$('ovr').value=v;MANHOLD=Date
 function test(d,on){api('/api/test?dev='+d+'&on='+on);
  toast((d==='pump'?'Pump ':'Lights ')+(on?'ON':'OFF'));}
 async function postJ(u,o){const r=await fetch(BASE+u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o)});return r.json();}
-async function fwCheck(){try{const c=await (await fetch(BASE+'/api/fwcheck')).json();render(c);mark(true);}catch(e){mark(false);toast('Tower not reachable');}}
+async function fwCheck(){try{const c=await (await fetch(BASE+'/api/fwcheck')).json();render(c,true);mark(true);}catch(e){mark(false);toast('Tower not reachable');}}
 async function fwUpdate(){try{const j=await (await fetch(BASE+'/api/fwupdate',{method:'POST'})).json();
  if(j.ok){mark(true);toast('Updating - back in about a minute');$('fwStatus').textContent='Downloading and installing... the page reconnects by itself.';}else{mark(false);toast('No update found');}}catch(e){mark(false);}}
 async function saveApPass(){const p=$('appass').value;if(p.length<8)return toast('At least 8 characters');
@@ -459,9 +465,19 @@ function lightEditor(p,i){
  return d;}
 
 let WED=[],LED=[];
-function render(c){CFG=c;
- const w=$('wprogs');w.innerHTML='';WED=c.w.map((p,i)=>{const e=waterEditor(p,i);w.appendChild(e);return e;});
- const l=$('lprogs');l.innerHTML='';LED=c.l.slice(0,1).map((p,i)=>{const e=lightEditor(p,i);l.appendChild(e);return e;});
+// ---------- reminder at the top while a schedule differs from what the tower has saved
+// Each editor remembers its values from when it was filled in (base). Changing something and changing it back counts as no change.
+function snap(e){const o=e.collect();Object.keys(o).forEach(k=>{if(/rep$/.test(k)&&!o[k])['ev','evu','until'].forEach(x=>delete o[k.slice(0,2)+x]);});return JSON.stringify(o);}
+function edited(e){return snap(e)!==e.base;}
+function unsaved(){return [!CFG.followW&&WED.some(edited),!CFG.followL&&LED.some(edited)];}
+function remind(){if(!CFG)return;const [w,l]=unsaved();
+ if(w||l){const t=(w&&l?'Rain and light schedules':w?'Rain schedule':'Light schedule')+' not saved';if($('unsavedT').textContent!==t)$('unsavedT').textContent=t;}
+ $('unsaved').classList.toggle('on',w||l);}
+['input','change','click'].forEach(t=>document.addEventListener(t,remind));
+// keep: leave programs with unsaved changes as they are on the screen (for answers that aren't a save of them)
+function render(c,keep){CFG=c;
+ const fill=(box,old,ps,make,follow)=>{const es=ps.map((p,i)=>{if(keep&&!follow&&old[i]&&edited(old[i]))return old[i];const e=make(p,i);e.base=snap(e);return e;});box.replaceChildren(...es);return es;};
+ WED=fill($('wprogs'),WED,c.w,waterEditor,c.followW);LED=fill($('lprogs'),LED,c.l.slice(0,1),lightEditor,c.followL);remind();
  ['tank','flow','evap','evapRun','low','fertDays','flush'].forEach(k=>$('c-'+k).value=c[k]);
  $('c-fertEn').checked=!!c.fertEn;$('c-tz').value=c.tz;$('ssid').value=c.ssid||'';window._ssid0=c.ssid||'';$('pass').value='';$('pass').placeholder=c.passSaved?'saved - leave blank to keep':'';
  $('fwv').textContent=c.fw?'version '+c.fw:'';$('apn').textContent=c.ap||'';
@@ -474,17 +490,17 @@ function render(c){CFG=c;
  $('lprogs').classList.toggle('follow',fl);$('lsave').style.display=fl?'none':'';
  $('lfollow').innerHTML=fl?'<div class="banner">This tower follows <b>'+esc(hostName(c.followL))+'</b>\'s light schedule. Edit it on that tower, or choose "Its own schedule" on the Setup tab.</div>':'';
  document.title=(c.name||'Orchid')+' - Orchid Tower';}
-async function saveRaw(o,msg){try{const r=await fetch(BASE+'/api/save',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o)});
- render(await r.json());mark(true);toast(msg);refresh();}catch(e){mark(false);toast('Could not save');}}
+async function saveRaw(o,msg,e){try{const r=await fetch(BASE+'/api/save',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o)});
+ if(!r.ok)throw r;const c=await r.json();e.base=snap(e);render(c,true);mark(true);toast(msg);refresh();}catch(e){mark(false);toast('Could not save');}}
 function delWater(i){const n=CFG.w[i].name||('Program '+(i+1));if(!confirm('Delete the rain program "'+n+'"? Its start times are cleared and it is switched off.'))return;
  const q='w'+i,o={};o[q+'en']=0;o[q+'name']='Program '+(i+1);o[q+'mode']=0;o[q+'days']=127;o[q+'iv']=2;o[q+'dur']=20;o[q+'du']=0;o[q+'rep']=0;for(let k=0;k<4;k++)o[q+'s'+k]='';
- saveRaw(o,'Rain program deleted');}
+ saveRaw(o,'Rain program deleted',WED[i]);}
 function delLight(){if(!confirm('Delete the light schedule? The lights stop following any times until you set a new one.'))return;
- saveRaw({l0en:0,l0name:'Lights',l0days:127,l0on:'07:00',l0off:'19:00',l0lvl:80,l0ramp:30},'Light schedule deleted');}
-async function saveAll(){const o={};WED.forEach(e=>Object.assign(o,e.collect()));LED.forEach(e=>Object.assign(o,e.collect()));
+ saveRaw({l0en:0,l0name:'Lights',l0days:127,l0on:'07:00',l0off:'19:00',l0lvl:80,l0ramp:30},'Light schedule deleted',LED[0]);}
+async function saveAll(){const o={},sent=[...WED,...LED].map(e=>{Object.assign(o,e.collect());return [e,snap(e)];});
  ['tank','flow','evap','evapRun','low','fertDays','flush'].forEach(k=>o[k]=$('c-'+k).value);o.fertEn=$('c-fertEn').checked?1:0;o.tz=$('c-tz').value;
  try{const r=await fetch(BASE+'/api/save',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o)});
-  render(await r.json());mark(true);toast('Saved');refresh();}catch(e){mark(false);toast('Could not save');}}
+  if(!r.ok)throw r;const c=await r.json();sent.forEach(([e,b])=>e.base=b);render(c,true);mark(true);toast('Saved');refresh();}catch(e){mark(false);toast('Could not save');}}
 async function scanNets(){toast('Looking for networks...');try{const l=await (await fetch(BASE+'/api/scan')).json();
  const box=$('netList');box.innerHTML='';const seen=new Set();
  l.filter(n=>n.ssid&&!seen.has(n.ssid)&&seen.add(n.ssid)).forEach(n=>{const b=el('<button class="ghost">'+esc(n.ssid)+' <span class="muted">'+(n.rssi>-60?'strong':n.rssi>-75?'ok':'weak')+'</span></button>');b.onclick=()=>{$('ssid').value=n.ssid;$('pass').focus();};box.appendChild(b);});
@@ -499,7 +515,8 @@ function drawTowers(){const bar=$('towers');bar.innerHTML='';
  if(TOWERS.length>1)TOWERS.forEach(t=>{const b=el('<button>'+esc(t.name)+'</button>');const base=t.self?'':'http://'+t.ip;
   b.classList.toggle('on',base===BASE);b.onclick=()=>openTower(base);bar.appendChild(b);});
  drawAll();}
-async function openTower(base){BASE=base;drawTowers();try{render(await (await fetch(BASE+'/api/config')).json());refresh();toast('Opened '+(CFG.name||'tower'));}catch(e){toast('That tower is not answering');}}
+async function openTower(base){if(CFG&&unsaved().some(Boolean)&&!confirm('Your schedule changes are not saved. Open this tower and lose them?'))return;
+ BASE=base;drawTowers();try{render(await (await fetch(BASE+'/api/config')).json());refresh();toast('Opened '+(CFG.name||'tower'));}catch(e){toast('That tower is not answering');}}
 async function drawAll(){const card=$('allCard');if(TOWERS.length<2){card.style.display='none';return;}card.style.display='';
  const rows=await Promise.all(TOWERS.map(async t=>{const base=t.self?'':'http://'+t.ip;try{const s=await (await fetch(base+'/api/state')).json();
   return '<div class="tw" data-b="'+base+'"><b>'+esc(t.name)+'</b><span class="pill'+(s.pct<20?' warn':'')+'">'+Math.round(s.pct)+'% water</span><span class="muted">'+(s.pump?'raining now':(s.next?'next rain '+fmtWhen(s.next):'no rain set'))+'</span><span class="muted">light '+Math.round(s.light)+'%</span></div>';}
@@ -510,6 +527,6 @@ function fillFollow(){if(!CFG)return;[['fW','followW'],['fL','followL']].forEach
   TOWERS.filter(t=>t.host!==CFG.host).forEach(t=>s.add(new Option('Follow '+t.name,t.host)));
   if(CFG[k]&&![...s.options].some(o=>o.value===CFG[k]))s.add(new Option('Follow '+hostName(CFG[k])+' (not seen)',CFG[k]));s.value=CFG[k]||'';});}
 async function saveLink(){try{const r=await fetch(BASE+'/api/link',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
- body:new URLSearchParams({name:$('tname').value,followW:$('fW').value,followL:$('fL').value})});render(await r.json());mark(true);loadTowers();toast('Tower saved');}catch(e){mark(false);toast('Could not save');}}
+ body:new URLSearchParams({name:$('tname').value,followW:$('fW').value,followL:$('fL').value})});render(await r.json(),true);mark(true);loadTowers();toast('Tower saved');}catch(e){mark(false);toast('Could not save');}}
 fetch('/api/config').then(r=>r.json()).then(c=>{render(c);poll();loadTowers();setInterval(()=>loadTowers(),60000);}).catch(()=>toast('Tower not reachable'));
 </script></body></html>)ORCHID";
